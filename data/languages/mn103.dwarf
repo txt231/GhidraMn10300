@@ -1,0 +1,11 @@
+<dwarf>
+  <register_mappings>
+    <register_mapping dwarf="0" ghidra="D0" auto_count="4"/>
+    <register_mapping dwarf="4" ghidra="A0" auto_count="4"/>
+    <register_mapping dwarf="9" ghidra="SP" stackpointer="true"/>
+    <register_mapping dwarf="50" ghidra="MDR"/>
+    <register_mapping dwarf="51" ghidra="PSW"/>
+    <!-- GCC uses column 52 for the architectural return-address PC. -->
+    <register_mapping dwarf="52" ghidra="PC"/>
+  </register_mappings>
+</dwarf>

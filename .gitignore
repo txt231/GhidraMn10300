@@ -1,3 +1,9 @@
+.gradle/
+.settings/
+__pycache__/
+*.py[cod]
+.antProperties.xml
+.classpath
 bin/
 build/
 dist/

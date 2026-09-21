@@ -1,14 +1,35 @@
 <?xml version="1.0" encoding="UTF-8"?>
-
-<!-- See Relax specification: Ghidra/Framework/SoftwareModeling/data/languages/language_definitions.rxg -->
-
 <language_definitions>
-<!-- Uncomment the following to make the language available in Ghidra -->
-	<language id="mn10300:LE:32:default" processor="MN10300" endian="little" size="32"
-	          version="0.1" variant="default"
-	          slafile="mn103.sla" processorspec="mn103.pspec" >
-		<description>Matsushita MN103</description>
-		<compiler name="default" spec="mn103.cspec" id="default"/>
-	</language>
+  <language id="MN10300:LE:32:default" processor="MN10300" endian="little"
+            size="32" version="0.2" variant="default" slafile="mn103.sla"
+            processorspec="mn103.pspec">
+    <description>Matsushita/Panasonic MN10300 base ISA</description>
+    <compiler name="GNU C" spec="mn103.cspec" id="gcc"/>
+    <compiler name="default" spec="mn103.cspec" id="default"/>
+    <external_name tool="gnu" name="mn10300"/>
+    <external_name tool="IDA-PRO" name="mn103"/>
+    <external_name tool="DWARF.register.mapping.file" name="mn103.dwarf"/>
+  </language>
 
+  <language id="MN10300:LE:32:AM33" processor="MN10300" endian="little"
+            size="32" version="0.2" variant="AM33" slafile="am33.sla"
+            processorspec="mn103.pspec">
+    <description>Matsushita/Panasonic AM33 (MN103E) ISA</description>
+    <compiler name="GNU C" spec="am33.cspec" id="gcc"/>
+    <compiler name="default" spec="am33.cspec" id="default"/>
+    <external_name tool="gnu" name="am33"/>
+    <external_name tool="IDA-PRO" name="mn103"/>
+    <external_name tool="DWARF.register.mapping.file" name="mn103.dwarf"/>
+  </language>
+
+  <language id="MN10300:LE:32:AM33-2" processor="MN10300" endian="little"
+            size="32" version="0.2" variant="AM33-2" slafile="am33_2.sla"
+            processorspec="mn103.pspec">
+    <description>Matsushita/Panasonic AM33-2 ISA</description>
+    <compiler name="GNU C" spec="am33.cspec" id="gcc"/>
+    <compiler name="default" spec="am33.cspec" id="default"/>
+    <external_name tool="gnu" name="am33-2"/>
+    <external_name tool="IDA-PRO" name="mn103"/>
+    <external_name tool="DWARF.register.mapping.file" name="mn103.dwarf"/>
+  </language>
 </language_definitions>
