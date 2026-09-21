@@ -8,14 +8,22 @@ define register offset=0x00 size=4 [ A0 A1 A2 A3 ];
 define register offset=0x10 size=4 [ D0 D1 D2 D3 ]; 
 define register offset=0x20 size=4 [ MDR LIR LAR ]; 
 define register offset=0x30 size=4 [ PC SP  ]; 
-define register offset=0x50 size=2 [ PSW ]; # real size is 2, but am33 add epsw which is extended psw. is at same address or whatever so idk. could probably define it at same offset
+# Base cores expose the low 16-bit PSW; AM33 overlays the 32-bit EPSW here.
+define register offset=0x50 size=2 [ PSW ];
 
 define register offset=0x60 size=4 [ MDRQ MCRH MCRL MCVF ]; 
+define register offset=0x70 size=4 [ TBR ];
+
+@ifdef MN103_AM33
+define register offset=0x90 size=4 [ E0 E1 E2 E3 E4 E5 E6 E7 ];
+@endif
 
 define register offset=0x80 size=4 [ mult_addr ];	# Special internal register for dealing with multiple stores/loads
 
 
-define pcodeop mn_todo;
+define pcodeop mn_rtm;
+define pcodeop mn_udf_result;
+define pcodeop mn_udf_effect;
 
 
 @define ZF  "PSW[0,1]"   # Zero flag
@@ -28,13 +36,6 @@ define pcodeop mn_todo;
 @define IE  "PSW[11,1]"  # Interrupt enable
 @define S0  "PSW[12,1]"  # Software bit 0
 @define S1  "PSW[13,1]"  # Software bit 1
-
-# does these still work in mn103?
-# @define ZX  "PSW[4,1]"   # Extended zero flag
-# @define NX  "PSW[5,1]"   # Extended negative flag
-# @define CX  "PSW[6,1]"   # Extended carry flag
-# @define VX  "PSW[7,1]"   # Extended overflow flag
-
 
 define token split (8)
     op4   = (4, 7)
@@ -170,61 +171,58 @@ attach variables [ Du Dm Dn ] [ D0 D1 D2 D3 ];
 attach variables [ An0 An1 An2  Am0 Am1 Am2  Ai0 Ai1 Ai2 ] [ A0 A1 A2 A3 ];
 attach variables [ Dn0 Dn1 Dn2  Dm0 Dm1 Dm2  Di0 Di1 Di2 ] [ D0 D1 D2 D3 ];
 
-# Meanings
-
-# TODO: this is inverse? maybe its bottom up?
+# Register-list subtables are display-only.  The enclosing instruction owns the
+# memory order because CALL/RET and MOVM use different layouts for OTHER.
 PushRegsList8: "" 						is rEx2=0 					{ }
-PushRegsList8: "EX2" 					is rEx2=1 					{ mult_addr = mult_addr - 0x18; }  # TODO: E0, E1, MDRQ, MCRH MCRL MCVF
+PushRegsList8: "EX2" 					is rEx2=1 					{ }
 PushRegsList7: PushRegsList8 			is PushRegsList8 & rEx1=0 	{ }
-PushRegsList7: "EX1" 					is rEx1=1 & r00=0 			{ mult_addr = mult_addr - 0x10; } # TODO: E4, E5, E6, E7
-PushRegsList7: "EX1",PushRegsList8 		is PushRegsList8 & rEx1=1 	{ mult_addr = mult_addr - 0x10; }
+PushRegsList7: "EX1" 					is rEx1=1 & r00=0 			{ }
+PushRegsList7: "EX1",PushRegsList8 		is PushRegsList8 & rEx1=1 	{ }
 PushRegsList6: PushRegsList7 			is PushRegsList7 & rEx0=0 	{ }
-PushRegsList6: "EX0" 					is rEx0=1 & r01=0 			{ mult_addr = mult_addr - 8; } # TODO: E2, E3
-PushRegsList6: "EX0",PushRegsList7 		is PushRegsList7 & rEx0=1 	{ mult_addr = mult_addr - 8; }
+PushRegsList6: "EX0" 					is rEx0=1 & r01=0 			{ }
+PushRegsList6: "EX0",PushRegsList7 		is PushRegsList7 & rEx0=1 	{ }
 PushRegsList5: PushRegsList6 			is PushRegsList6 & rOther=0 { }
-PushRegsList5: "OTHER" 					is rOther=1 & r02=0 		{ mult_addr = mult_addr - 4*7; *(mult_addr + 4*6) = D0; *(mult_addr + 4*5) = D1; *(mult_addr + 4*4) = A0; *(mult_addr + 4*3) = A1; *(mult_addr + 4*2) = MDR; *(mult_addr + 4*1) = LIR; *(mult_addr + 4*0) = LAR; }
-PushRegsList5: "OTHER",PushRegsList6 	is PushRegsList6 & rOther=1 { mult_addr = mult_addr - 4*7; *(mult_addr + 4*6) = D0; *(mult_addr + 4*5) = D1; *(mult_addr + 4*4) = A0; *(mult_addr + 4*3) = A1; *(mult_addr + 4*2) = MDR; *(mult_addr + 4*1) = LIR; *(mult_addr + 4*0) = LAR; }
+PushRegsList5: "OTHER" 					is rOther=1 & r02=0 		{ }
+PushRegsList5: "OTHER",PushRegsList6 	is PushRegsList6 & rOther=1 { }
 PushRegsList4: PushRegsList5 			is PushRegsList5 & rA3=0 	{ }
-PushRegsList4: "A3" 					is rA3=1 & r03=0 			{ mult_addr = mult_addr - 4; *mult_addr = A3; }
-PushRegsList4: "A3",PushRegsList5 		is PushRegsList5 & rA3=1 	{ mult_addr = mult_addr - 4; *mult_addr = A3; }
+PushRegsList4: "A3" 					is rA3=1 & r03=0 			{ }
+PushRegsList4: "A3",PushRegsList5 		is PushRegsList5 & rA3=1 	{ }
 PushRegsList3: PushRegsList4 			is PushRegsList4 & rA2=0	{ }
-PushRegsList3: "A2" 					is rA2=1 & r04=0 			{ mult_addr = mult_addr - 4; *mult_addr = A2; }
-PushRegsList3: "A2",PushRegsList4 		is PushRegsList4 & rA2=1 	{ mult_addr = mult_addr - 4; *mult_addr = A2; }
+PushRegsList3: "A2" 					is rA2=1 & r04=0 			{ }
+PushRegsList3: "A2",PushRegsList4 		is PushRegsList4 & rA2=1 	{ }
 PushRegsList2: PushRegsList3 			is PushRegsList3 & rD3=0	{ }
-PushRegsList2: "D3" 					is rD3=1 & r05=0 			{ mult_addr = mult_addr - 4; *mult_addr = D3; }
-PushRegsList2: "D3",PushRegsList3 		is PushRegsList3 & rD3=1 	{ mult_addr = mult_addr - 4; *mult_addr = D3; }
+PushRegsList2: "D3" 					is rD3=1 & r05=0 			{ }
+PushRegsList2: "D3",PushRegsList3 		is PushRegsList3 & rD3=1 	{ }
 PushRegsList1: PushRegsList2 			is PushRegsList2 & rD2=0 	{ }
-PushRegsList1: "D2" 					is rD2=1 & r06=0 			{ mult_addr = mult_addr - 4; *mult_addr = D2; }
-PushRegsList1: "D2",PushRegsList2 		is PushRegsList2 & rD2=1 	{ mult_addr = mult_addr - 4; *mult_addr = D2; }
-
-
+PushRegsList1: "D2" 					is rD2=1 & r06=0 			{ }
+PushRegsList1: "D2",PushRegsList2 		is PushRegsList2 & rD2=1 	{ }
 
 PopRegsList8: "" 						is rD2=0 					{ }
-PopRegsList8: "D2" 						is rD2=1 					{ D2 = *mult_addr; mult_addr = mult_addr + 4; }
+PopRegsList8: "D2" 						is rD2=1 					{ }
 PopRegsList7: PopRegsList8 				is PopRegsList8 & rD3=0 	{ }
-PopRegsList7: "D3" 						is rD3=1 & r77=0 			{ D3 = *mult_addr; mult_addr = mult_addr + 4; }
-PopRegsList7: "D3",PopRegsList8 		is PopRegsList8 & rD3=1 	{ D3 = *mult_addr; mult_addr = mult_addr + 4; }
+PopRegsList7: "D3" 						is rD3=1 & r77=0 			{ }
+PopRegsList7: "D3",PopRegsList8 		is PopRegsList8 & rD3=1 	{ }
 PopRegsList6: PopRegsList7 				is PopRegsList7 & rA2=0 	{ }
-PopRegsList6: "A2" 						is rA2=1 & r67=0 			{ A2 = *mult_addr; mult_addr = mult_addr + 4; }
-PopRegsList6: "A2",PopRegsList7 		is PopRegsList7 & rA2=1 	{ A2 = *mult_addr; mult_addr = mult_addr + 4; }
+PopRegsList6: "A2" 						is rA2=1 & r67=0 			{ }
+PopRegsList6: "A2",PopRegsList7 		is PopRegsList7 & rA2=1 	{ }
 PopRegsList5: PopRegsList6 				is PopRegsList6 & rA3=0 	{ }
-PopRegsList5: "A3" 						is rA3=1 & r57=0 			{ A3 = *mult_addr; mult_addr = mult_addr + 4; }
-PopRegsList5: "A3",PopRegsList6 		is PopRegsList6 & rA3=1 	{ A3 = *mult_addr; mult_addr = mult_addr + 4; }
+PopRegsList5: "A3" 						is rA3=1 & r57=0 			{ }
+PopRegsList5: "A3",PopRegsList6 		is PopRegsList6 & rA3=1 	{ }
 PopRegsList4: PopRegsList5 				is PopRegsList5 & rOther=0 	{ }
-PopRegsList4: "OTHER" 					is rOther=1 & r47=0 		{ LAR = *(mult_addr + 4*0); LIR = *(mult_addr + 4*1); MDR = *(mult_addr + 4*2); A1  = *(mult_addr + 4*3); A0  = *(mult_addr + 4*4); D1  = *(mult_addr + 4*5); D0  = *(mult_addr + 4*6); mult_addr = mult_addr + 4*7; }
-PopRegsList4: "OTHER",PopRegsList5 		is PopRegsList5 & rOther=1 	{ LAR = *(mult_addr + 4*0); LIR = *(mult_addr + 4*1); MDR = *(mult_addr + 4*2); A1  = *(mult_addr + 4*3); A0  = *(mult_addr + 4*4); D1  = *(mult_addr + 4*5); D0  = *(mult_addr + 4*6); mult_addr = mult_addr + 4*7; }
+PopRegsList4: "OTHER" 					is rOther=1 & r47=0 		{ }
+PopRegsList4: "OTHER",PopRegsList5 		is PopRegsList5 & rOther=1 	{ }
 PopRegsList3: PopRegsList4 				is PopRegsList4 & rEx0=0	{ }
-PopRegsList3: "EX0" 					is rEx0=1 & r37=0 			{ mult_addr = mult_addr + 8; }
-PopRegsList3: "EX0",PopRegsList4 		is PopRegsList4 & rEx0=1 	{ mult_addr = mult_addr + 8; }
+PopRegsList3: "EX0" 					is rEx0=1 & r37=0 			{ }
+PopRegsList3: "EX0",PopRegsList4 		is PopRegsList4 & rEx0=1 	{ }
 PopRegsList2: PopRegsList3 				is PopRegsList3 & rEx1=0	{ }
-PopRegsList2: "EX1" 					is rEx1=1 & r27=0 			{ mult_addr = mult_addr + 0x10; }
-PopRegsList2: "EX1",PopRegsList3 		is PopRegsList3 & rEx1=1 	{ mult_addr = mult_addr + 0x10; }
+PopRegsList2: "EX1" 					is rEx1=1 & r27=0 			{ }
+PopRegsList2: "EX1",PopRegsList3 		is PopRegsList3 & rEx1=1 	{ }
 PopRegsList1: PopRegsList2 				is PopRegsList2 & rEx2=0 	{ }
-PopRegsList1: "EX2" 					is rEx2=1 & r17=0 			{ mult_addr = mult_addr + 8; }
-PopRegsList1: "EX2",PopRegsList2 		is PopRegsList2 & rEx2=1 	{ mult_addr = mult_addr + 8; }
+PopRegsList1: "EX2" 					is rEx2=1 & r17=0 			{ }
+PopRegsList1: "EX2",PopRegsList2 		is PopRegsList2 & rEx2=1 	{ }
 
-RegsBrace: [PushRegsList1]	is PushRegsList1 	{ }
-PopRegsBrace: [PopRegsList1]	is PopRegsList1 	{ }
+RegsBrace: [PushRegsList1]	is PushRegsList1 & r07 	{ export *[const]:1 r07; }
+PopRegsBrace: [PopRegsList1]	is PopRegsList1 & r07 	{ export *[const]:1 r07; }
 
 IMM8:  imm8  is imm8  { local v:1 = imm8; export v; }
 IMM16: imm16 is imm16 { local v:2 = imm16; export v; }
@@ -269,7 +267,7 @@ ABS32: addr is d32 	{ export *[ram]:4 addr; }
 :MOV (Dm, An), Au 		is op8=0xF3; op2i=2 & Au & Dm & An  		{ Au = *(Dm + An); }
 :MOV (D8 , An), Dm 		is op8=0xF8; op4=0 & Dm & An; D8  			{ Dm = *(An + sext(D8)); }
 :MOV (D8, An), Am 		is op8=0xF8; op4=2 & Am & An; D8  			{ Am = *(An + sext(D8)); }
-:MOV (D8, An), "SP" 	is op8=0xF8; op4=0xf & op2m=0 & An; D8  	{ An = *(SP + sext(D8)); }
+:MOV (D8, An), "SP" 	is op8=0xF8; op4=0xf & op2m=0 & An; D8  	{ SP = *(An + sext(D8)); }
 :MOV (D16, An), Dm 		is op8=0xFA; op4=0 & Dm & An; D16  			{ Dm = *(An + sext(D16)); }
 :MOV (D16, "SP"), An 	is op8=0xFA; op4=0xb & op2m=0 & An; D16 	{ An = *(SP + zext(D16)); }
 :MOV (D16, "SP"), Dn 	is op8=0xFA; op4=0xb & op2m=1 & Dn; D16 	{ Dn = *(SP + zext(D16)); }
@@ -291,7 +289,7 @@ ABS32: addr is d32 	{ export *[ram]:4 addr; }
 :MOV Au, (Dm, An) 		is op8=0xF3; op2i=3 & Au & Dm & An  		{ *(Dm + An) = Au; }
 :MOV Dm, (D8 , An) 		is op8=0xF8; op4=1 & Dm & An; D8  			{ *(An + sext(D8)) = Dm; }
 :MOV Am, (D8, An) 		is op8=0xF8; op4=3 & Am & An; D8  			{ *(An + sext(D8)) = Am; }
-:MOV "SP", (D8, An) 	is op8=0xF8; op4=0xf & op2m=1 & An; D8  	{ *(SP + sext(D8)) = SP; }
+:MOV "SP", (D8, An) 	is op8=0xF8; op4=0xf & op2m=1 & An; D8  	{ *(An + sext(D8)) = SP; }
 :MOV Dm, (D16, An) 		is op8=0xFA; op4=1 & Dm & An; D16  			{ *(An + sext(D16)) = Dm; }
 :MOV Am, (D16, An) 		is op8=0xFA; op4=3 & Am & An; D16  			{ *(An + sext(D16)) = Am; }
 :MOV Am, (IMM16) 		is op8=0xFA; op4=8 & Am & op2n=0; IMM16 	{ local addr:4 = zext(IMM16); *addr = Am; }
@@ -335,9 +333,6 @@ ABS32: addr is d32 	{ export *[ram]:4 addr; }
 :MOVBU Dm, (IMM32) 		is op8=0xfc; op4=0x8 & Dm & op2n=2; IMM32 	{ *:1 IMM32 = Dm:1; }
 :MOVBU Dm, (D32, "SP") 	is op8=0xfc; op4=0x9 & Dm & op2n=2; D32  	{ *:1 (SP + D32) = Dm:1; }
 
-# TODO: Movb. doesnt have bits in table
-
-
 :MOVHU (An), Dm 		is op8=0xf0; op4=0x6 & Dm & An  			{ Dm = zext(*:2 An); }
 :MOVHU (D8 , An), Dm 	is op8=0xf8; op4=0x6 & Dm & An; D8  		{ Dm = zext(*:2 (An + sext(D8))); }
 :MOVHU (D16, An), Dm 	is op8=0xfa; op4=0x6 & Dm & An; D16  		{ Dm = zext(*:2 (An + sext(D16))); }
@@ -350,7 +345,7 @@ ABS32: addr is d32 	{ export *[ram]:4 addr; }
 :MOVHU (IMM32), Dn 		is op8=0xFC; op4=0xa & op2m=3 & Dn; IMM32 	{ Dn = zext(*:2 IMM32); }
 
 :MOVHU Dm, (An) 		is op8=0xf0; op4=0x7 & Dm & An  			{ *:2 An = Dm:2; }
-:MOVHU Dm, (D8 , An) 	is op8=0xf8; op4=0x7 & Dm & An; D8  		{ *:2 (An + sext(D8)) = Dm:2; } # TODO: probably error in document.
+:MOVHU Dm, (D8 , An) 	is op8=0xf8; op4=0x7 & Dm & An; D8  		{ *:2 (An + sext(D8)) = Dm:2; }
 :MOVHU Dm, (D16, An) 	is op8=0xfa; op4=0x7 & Dm & An; D16  		{ *:2 (An + sext(D16)) = Dm:2; }
 :MOVHU Dm, (D32, An) 	is op8=0xfc; op4=0x7 & Dm & An; D32  		{ *:2 (An + D32) = Dm:2; }
 :MOVHU Dm, (D8 , "SP") 	is op8=0xf8; op4=0x9 & Dm & op2n=3; D8  	{ *:2 (SP + zext(D8)) = Dm:2; }
@@ -360,13 +355,159 @@ ABS32: addr is d32 	{ export *[ram]:4 addr; }
 :MOVHU Dm, (IMM16) 		is op4=0x0 & Dm & op2n=3; IMM16 			{ local addr:4 = zext(IMM16); *:2 addr = Dm:2; }
 :MOVHU Dm, (IMM32) 		is op8=0xFC; op4=0x8 & Dm & op2n=3; IMM32 	{ *:2 IMM32 = Dm:2; }
 
-:MOVM ("SP"), PopRegsBrace 	is op8=0xce; PopRegsBrace  			{ mult_addr = SP; build PopRegsBrace; SP = mult_addr; }
-:MOVM RegsBrace, ("SP") 	is op8=0xcf; RegsBrace  			{ mult_addr = SP; build RegsBrace; SP = mult_addr; }
+macro push_call_regs(mask, ptr) {
+@ifdef MN103_AM33
+	if ((mask & 0x04) == 0) goto <push_no_ex0>;
+	ptr = ptr - 4; *:4 ptr = E2;
+	ptr = ptr - 4; *:4 ptr = E3;
+<push_no_ex0>
+	if ((mask & 0x02) == 0) goto <push_no_ex1>;
+	ptr = ptr - 4; *:4 ptr = E4;
+	ptr = ptr - 4; *:4 ptr = E5;
+	ptr = ptr - 4; *:4 ptr = E6;
+	ptr = ptr - 4; *:4 ptr = E7;
+<push_no_ex1>
+	if ((mask & 0x01) == 0) goto <push_no_ex2>;
+	ptr = ptr - 4; *:4 ptr = E0;
+	ptr = ptr - 4; *:4 ptr = E1;
+	ptr = ptr - 4; *:4 ptr = MDRQ;
+	ptr = ptr - 4; *:4 ptr = MCRH;
+	ptr = ptr - 4; *:4 ptr = MCRL;
+	ptr = ptr - 4; *:4 ptr = MCVF;
+<push_no_ex2>
+@endif
+	if ((mask & 0x80) == 0) goto <push_no_d2>;
+	ptr = ptr - 4; *:4 ptr = D2;
+<push_no_d2>
+	if ((mask & 0x40) == 0) goto <push_no_d3>;
+	ptr = ptr - 4; *:4 ptr = D3;
+<push_no_d3>
+	if ((mask & 0x20) == 0) goto <push_no_a2>;
+	ptr = ptr - 4; *:4 ptr = A2;
+<push_no_a2>
+	if ((mask & 0x10) == 0) goto <push_no_a3>;
+	ptr = ptr - 4; *:4 ptr = A3;
+<push_no_a3>
+	if ((mask & 0x08) == 0) goto <push_no_other>;
+	ptr = ptr - 4; *:4 ptr = D0;
+	ptr = ptr - 4; *:4 ptr = D1;
+	ptr = ptr - 4; *:4 ptr = A0;
+	ptr = ptr - 4; *:4 ptr = A1;
+	ptr = ptr - 4; *:4 ptr = MDR;
+	ptr = ptr - 4; *:4 ptr = LIR;
+	ptr = ptr - 4; *:4 ptr = LAR;
+<push_no_other>
+}
+
+macro pop_return_regs(mask, ptr) {
+@ifdef MN103_AM33
+	if ((mask & 0x04) == 0) goto <ret_no_ex0>;
+	ptr = ptr - 4; E2 = *:4 ptr;
+	ptr = ptr - 4; E3 = *:4 ptr;
+<ret_no_ex0>
+	if ((mask & 0x02) == 0) goto <ret_no_ex1>;
+	ptr = ptr - 4; E4 = *:4 ptr;
+	ptr = ptr - 4; E5 = *:4 ptr;
+	ptr = ptr - 4; E6 = *:4 ptr;
+	ptr = ptr - 4; E7 = *:4 ptr;
+<ret_no_ex1>
+	if ((mask & 0x01) == 0) goto <ret_no_ex2>;
+	ptr = ptr - 4; MCVF = *:4 ptr;
+	ptr = ptr - 4; MCRL = *:4 ptr;
+	ptr = ptr - 4; MCRH = *:4 ptr;
+	ptr = ptr - 4; MDRQ = *:4 ptr;
+	ptr = ptr - 4; E0 = *:4 ptr;
+	ptr = ptr - 4; E1 = *:4 ptr;
+<ret_no_ex2>
+@endif
+	if ((mask & 0x80) == 0) goto <ret_no_d2>;
+	ptr = ptr - 4; D2 = *:4 ptr;
+<ret_no_d2>
+	if ((mask & 0x40) == 0) goto <ret_no_d3>;
+	ptr = ptr - 4; D3 = *:4 ptr;
+<ret_no_d3>
+	if ((mask & 0x20) == 0) goto <ret_no_a2>;
+	ptr = ptr - 4; A2 = *:4 ptr;
+<ret_no_a2>
+	if ((mask & 0x10) == 0) goto <ret_no_a3>;
+	ptr = ptr - 4; A3 = *:4 ptr;
+<ret_no_a3>
+	if ((mask & 0x08) == 0) goto <ret_no_other>;
+	ptr = ptr - 4; D0 = *:4 ptr;
+	ptr = ptr - 4; D1 = *:4 ptr;
+	ptr = ptr - 4; A0 = *:4 ptr;
+	ptr = ptr - 4; A1 = *:4 ptr;
+	ptr = ptr - 4; MDR = *:4 ptr;
+	ptr = ptr - 4; LIR = *:4 ptr;
+	ptr = ptr - 4; LAR = *:4 ptr;
+<ret_no_other>
+}
+
+macro pop_movm_regs(mask, ptr) {
+	if ((mask & 0x08) == 0) goto <movm_no_other>;
+	ptr = ptr + 4;
+	LAR = *:4 ptr; ptr = ptr + 4;
+	LIR = *:4 ptr; ptr = ptr + 4;
+	MDR = *:4 ptr; ptr = ptr + 4;
+	A1 = *:4 ptr; ptr = ptr + 4;
+	A0 = *:4 ptr; ptr = ptr + 4;
+	D1 = *:4 ptr; ptr = ptr + 4;
+	D0 = *:4 ptr; ptr = ptr + 4;
+<movm_no_other>
+	if ((mask & 0x10) == 0) goto <movm_no_a3>;
+	A3 = *:4 ptr; ptr = ptr + 4;
+<movm_no_a3>
+	if ((mask & 0x20) == 0) goto <movm_no_a2>;
+	A2 = *:4 ptr; ptr = ptr + 4;
+<movm_no_a2>
+	if ((mask & 0x40) == 0) goto <movm_no_d3>;
+	D3 = *:4 ptr; ptr = ptr + 4;
+<movm_no_d3>
+	if ((mask & 0x80) == 0) goto <movm_no_d2>;
+	D2 = *:4 ptr; ptr = ptr + 4;
+<movm_no_d2>
+@ifdef MN103_AM33
+	if ((mask & 0x01) == 0) goto <movm_no_ex2>;
+	MCVF = *:4 ptr; ptr = ptr + 4;
+	MCRL = *:4 ptr; ptr = ptr + 4;
+	MCRH = *:4 ptr; ptr = ptr + 4;
+	MDRQ = *:4 ptr; ptr = ptr + 4;
+	E1 = *:4 ptr; ptr = ptr + 4;
+	E0 = *:4 ptr; ptr = ptr + 4;
+<movm_no_ex2>
+	if ((mask & 0x02) == 0) goto <movm_no_ex1>;
+	E7 = *:4 ptr; ptr = ptr + 4;
+	E6 = *:4 ptr; ptr = ptr + 4;
+	E5 = *:4 ptr; ptr = ptr + 4;
+	E4 = *:4 ptr; ptr = ptr + 4;
+<movm_no_ex1>
+	if ((mask & 0x04) == 0) goto <movm_no_ex0>;
+	E3 = *:4 ptr; ptr = ptr + 4;
+	E2 = *:4 ptr; ptr = ptr + 4;
+<movm_no_ex0>
+@endif
+}
+
+:MOVM ("SP"), PopRegsBrace 	is op8=0xce; PopRegsBrace {
+	local mask:1 = PopRegsBrace;
+	local ptr:4 = SP;
+	pop_movm_regs(mask, ptr);
+	SP = ptr;
+}
+:MOVM RegsBrace, ("SP") 	is op8=0xcf; RegsBrace {
+	local mask:1 = RegsBrace;
+	local ptr:4 = SP;
+	push_call_regs(mask, ptr);
+	if ((mask & 0x08) == 0) goto <movm_push_done>;
+	ptr = ptr - 4;
+<movm_push_done>
+	SP = ptr;
+}
 
 :EXT Dn0 		is op8=0xF2; op4=0xd & op2m=0 & Dn0 	{ MDR = Dn0 s>> 31; }
-:EXTB Dn0 		is op4=0x1 & op2m=0 & Dn0 	{ local sign:4 = Dn0 s>> 31; MDR = (Dn0 & (sign & 0xFFFFFF00)) & (sign | 0x000000FF); }
+:EXTB Dn0 		is op4=0x1 & op2m=0 & Dn0 	{ Dn0 = sext(Dn0:1); }
 :EXTBU Dn0 		is op4=0x1 & op2m=1 & Dn0 	{ Dn0 = zext(Dn0:1); }
-:EXTH Dn0 		is op4=0x1 & op2m=2 & Dn0 	{ local sign:4 = Dn0 s>> 31; Dn0 = (Dn0 & (sign & 0xFFFF0000)) & (sign | 0x0000FFFF); }
+:EXTH Dn0 		is op4=0x1 & op2m=2 & Dn0 	{ Dn0 = sext(Dn0:2); }
 :EXTHU Dn0 		is op4=0x1 & op2m=3 & Dn0 	{ Dn0 = zext(Dn0:2); }
 
 :CLR Dn1 		is op4=0x0 & Dn1 & op2n=0 	{ Dn1 = 0; }
@@ -377,7 +518,19 @@ ABS32: addr is d32 	{ export *[ram]:4 addr; }
 macro update_ZN_S32(val) {
 	$(ZF) = (val == 0);
 	$(NF) = val s< 0;
-	# $(NF) = (val & 0x80000000) != 0;
+}
+
+macro update_logic_flags(val) {
+	$(CF) = 0;
+	$(VF) = 0;
+	update_ZN_S32(val);
+}
+
+macro update_byte_bit_flags(val) {
+	$(CF) = 0;
+	$(VF) = 0;
+	$(NF) = 0;
+	$(ZF) = (val == 0);
 }
 
 macro update_add(a, b) {
@@ -402,9 +555,64 @@ macro update_sub(a, b) {
     update_ZN_S32(a);
 }
 
+macro update_addc(a, b) {
+	local old:4 = a;
+	local oldz:1 = $(ZF);
+	local cin:4 = zext($(CF));
+	a = old + b + cin;
+	$(ZF) = oldz & (a == 0);
+	$(NF) = a s< 0;
+	$(CF) = carry(old, b) | carry(old + b, cin);
+	$(VF) = (((old ^ a) & (b ^ a) & 0x80000000) != 0);
+}
+
+macro update_subc(a, b) {
+	local old:4 = a;
+	local oldz:1 = $(ZF);
+	local cin:4 = zext($(CF));
+	a = old - b - cin;
+	$(ZF) = oldz & (a == 0);
+	$(NF) = a s< 0;
+	$(CF) = (b > old) | ((cin != 0) & (b == old));
+	$(VF) = (((old ^ b) & (old ^ a) & 0x80000000) != 0);
+}
+
+macro update_asr(source, count, destination) {
+	local amount:4 = count & 0x1f;
+	if (amount == 0) goto <asr_no_carry>;
+	local shifted:4 = source >> (amount - 1);
+	$(CF) = shifted:1;
+<asr_no_carry>
+	destination = source s>> amount;
+	$(VF) = 0;
+	update_ZN_S32(destination);
+}
+
+macro update_lsr(source, count, destination) {
+	local amount:4 = count & 0x1f;
+	if (amount == 0) goto <lsr_no_carry>;
+	local shifted:4 = source >> (amount - 1);
+	$(CF) = shifted:1;
+<lsr_no_carry>
+	destination = source >> amount;
+	$(VF) = 0;
+	update_ZN_S32(destination);
+}
+
+macro update_asl(source, count, destination) {
+	local amount:4 = count & 0x1f;
+	if (amount == 0) goto <asl_no_carry>;
+	local shifted:4 = source >> (32 - amount);
+	$(CF) = shifted:1;
+<asl_no_carry>
+	destination = source << amount;
+	$(VF) = 0;
+	update_ZN_S32(destination);
+}
+
 
 :ADD Dm1, Dn0 		is op4=0xE & Dm1 & Dn0 							{ update_add(Dn0, Dm1); }
-:ADD Am1, Dn0 		is op8=0xF1; op4=0x5 & Am1 & Dn0 				{ update_add(Dn0, Am1); } # Panasonic manual sucks ass. 
+:ADD Am1, Dn0 		is op8=0xF1; op4=0x5 & Am1 & Dn0 				{ update_add(Dn0, Am1); }
 :ADD Dm1, An0 		is op8=0xF1; op4=0x6 & Dm1 & An0 				{ update_add(An0, Dm1); }
 :ADD Am1, An0 		is op8=0xF1; op4=0x7 & Am1 & An0 				{ update_add(An0, Am1); }
 :ADD SIMM8, Dn0 	is op4=0x2 & op2m=2 & Dn0; SIMM8				{ update_add(Dn0, sext(SIMM8)); }
@@ -413,10 +621,20 @@ macro update_sub(a, b) {
 :ADD SIMM8, An0 	is op4=0x2 & op2m=0 & An0; SIMM8				{ update_add(An0, sext(SIMM8)); }
 :ADD SIMM16, An0 	is op8=0xFA; op4=0xd & op2m=0 & An0; SIMM16 	{ update_add(An0, sext(SIMM16)); }
 :ADD SIMM32, An0 	is op8=0xFc; op4=0xd & op2m=0 & An0; SIMM32 	{ update_add(An0, SIMM32); }
-:ADD SIMM8, "SP" 	is op8=0xF8; op8=0xFE; SIMM8					{ update_add(SP, sext(SIMM8)); }
-:ADD SIMM16, "SP" 	is op8=0xFA; op8=0xFE; SIMM16 					{ update_add(SP, sext(SIMM16)); }
-:ADD SIMM32, "SP" 	is op8=0xFC; op8=0xFE; SIMM32 					{ update_add(SP, SIMM32); }
-:ADDC Dm1, Dn0 		is op8=0xF1; op4=0x4 & Dm1 & Dn0 				{ update_add(Dn0, Dm1 + zext($(CF))); }
+:ADD SIMM8, "SP" 	is op8=0xF8; op8=0xFE; SIMM8					{ SP = SP + sext(SIMM8); }
+:ADD SIMM16, "SP" 	is op8=0xFA; op8=0xFE; SIMM16 					{ SP = SP + sext(SIMM16); }
+:ADD SIMM32, "SP" 	is op8=0xFC; op8=0xFE; SIMM32 					{ SP = SP + SIMM32; }
+:ADDC Dm1, Dn0 		is op8=0xF1; op4=0x4 & Dm1 & Dn0 {
+	local old:4 = Dn0;
+	local oldz:1 = $(ZF);
+	local cin:4 = zext($(CF));
+	local partial:4 = old + Dm1;
+	Dn0 = partial + cin;
+	$(ZF) = oldz & (Dn0 == 0);
+	$(NF) = Dn0 s< 0;
+	$(CF) = carry(old, Dm1) | carry(partial, cin);
+	$(VF) = ((~(old ^ Dm1) & (old ^ Dn0) & 0x80000000) != 0);
+}
 
 :SUB Dm1, Dn0 		is op8=0xF1; op4=0x0 & Dm1 & Dn0 				{ update_sub(Dn0, Dm1); }
 :SUB Dm1, An0 		is op8=0xF1; op4=0x2 & Dm1 & An0 				{ update_sub(An0, Dm1); }
@@ -424,44 +642,64 @@ macro update_sub(a, b) {
 :SUB Am1, An0 		is op8=0xF1; op4=0x3 & Am1 & An0 				{ update_sub(An0, Am1); }
 :SUB SIMM32, Dn0 	is op8=0xFC; op4=0xc & op2m=1 & Dn0; SIMM32 	{ update_sub(Dn0, SIMM32); }
 :SUB SIMM32, An0 	is op8=0xFC; op4=0xd & op2m=1 & An0; SIMM32 	{ update_sub(An0, SIMM32); }
-:SUBC Dm1, Dn0 		is op8=0xF1; op4=0x8 & Dm1 & Dn0 				{ update_add(Dn0, Dm1 - zext($(CF))); }
+:SUBC Dm1, Dn0 		is op8=0xF1; op4=0x8 & Dm1 & Dn0 {
+	local old:4 = Dn0;
+	local oldz:1 = $(ZF);
+	local cin:4 = zext($(CF));
+	Dn0 = old - Dm1 - cin;
+	$(ZF) = oldz & (Dn0 == 0);
+	$(NF) = Dn0 s< 0;
+	$(CF) = (Dm1 > old) | ((cin != 0) & (Dm1 == old));
+	$(VF) = (((old ^ Dm1) & (old ^ Dn0) & 0x80000000) != 0);
+}
 
 
-:MUL Dm1, Dn0 		is op8=0xF2; op4=0x4 & Dm1 & Dn0 				{ local r:8=sext(Dm1)*sext(Dn0); Dn0=r:4; MDR=r(4); update_ZN_S32(Dn0); }
-:MULU Dm1, Dn0 		is op8=0xF2; op4=0x5 & Dm1 & Dn0 				{ local r:8=zext(Dm1)*zext(Dn0); Dn0=r:4; MDR=r(4); update_ZN_S32(Dn0); }
+:MUL Dm1, Dn0 		is op8=0xF2; op4=0x4 & Dm1 & Dn0 				{ local r:8=sext(Dm1)*sext(Dn0); Dn0=r:4; MDR=r(4); update_logic_flags(Dn0); }
+:MULU Dm1, Dn0 		is op8=0xF2; op4=0x5 & Dm1 & Dn0 				{ local r:8=zext(Dm1)*zext(Dn0); Dn0=r:4; MDR=r(4); update_logic_flags(Dn0); }
 
 :DIV Dm1, Dn0 		is op8=0xF2; op4=0x6 & Dm1 & Dn0 				
 { 
-	local v0:8 = sext(Dn0);
-	local v1:8 = sext(Dm1);
-
-	# local r:8=((MDR << 32) & 0xFFFFFFFF00000000) + v0; 
-	local r:8 = zext(MDR);
-	r = r << 32;
-	r = r + v0;
-	
-	local div:8 = r / v1;
-	local rem:8 = r % v1;
-
-	Dn0 = div:4; 
-	MDR = rem:4; 
-	update_ZN_S32(Dn0); 
+	local dividend:8 = zext(MDR);
+	local low:8 = zext(Dn0);
+	local divisor:8 = sext(Dm1);
+	local maxquot:8 = 0x7fffffff;
+	local minquot:8 = -2147483648;
+	dividend = (dividend << 32) | low;
+	if (Dm1 == 0) goto <div_invalid>;
+	local quotient:8 = dividend s/ divisor;
+	local remainder:8 = dividend s% divisor;
+	if (quotient s> maxquot) goto <div_invalid>;
+	if (quotient s< minquot) goto <div_invalid>;
+	Dn0 = quotient:4;
+	MDR = remainder:4;
+	$(VF) = 0;
+	update_ZN_S32(Dn0);
+	goto <div_done>;
+<div_invalid>
+	# The architecture declares Dn, MDR, C, N, and Z undefined here.
+	$(VF) = 1;
+<div_done>
 }
 :DIVU Dm1, Dn0 		is op8=0xF2; op4=0x7 & Dm1 & Dn0 				
 { 
-	local v0:8 = zext(Dn0);
-	local v1:8 = zext(Dm1);
-
-	#local r:8=((MDR << 32) & 0xFFFFFFFF00000000)|v0; 
-	local r:8 = zext(MDR);
-	r = r << 32;
-	r = r | v0;
-
-	local div:8 = r / v1;
-	local rem:8 = r % v1;
-	Dn0 = div:4; 
-	MDR = rem:4; 
-	update_ZN_S32(Dn0); 
+	local dividend:8 = zext(MDR);
+	local low:8 = zext(Dn0);
+	local divisor:8 = zext(Dm1);
+	local maxquot:8 = 0xffffffff;
+	dividend = (dividend << 32) | low;
+	if (Dm1 == 0) goto <divu_invalid>;
+	local quotient:8 = dividend / divisor;
+	local remainder:8 = dividend % divisor;
+	if (quotient > maxquot) goto <divu_invalid>;
+	Dn0 = quotient:4;
+	MDR = remainder:4;
+	$(VF) = 0;
+	update_ZN_S32(Dn0);
+	goto <divu_done>;
+<divu_invalid>
+	# The architecture declares Dn, MDR, C, N, and Z undefined here.
+	$(VF) = 1;
+<divu_done>
 }
 
 
@@ -484,58 +722,70 @@ macro update_sub(a, b) {
 
 # Logical operation instructions
 
-:AND Dm1, Dn0 		is op8=0xF2; op4=0 & Dm1 & Dn0 				{ Dn0 = Dm1 & Dn0; update_ZN_S32(Dn0); }
-:AND IMM8, Dn0 		is op8=0xF8; op4=0xE & op2m=0 & Dn0; IMM8	{ Dn0 = zext(IMM8) & Dn0; update_ZN_S32(Dn0); }
-:AND IMM16, Dn0 	is op8=0xFA; op4=0xE & op2m=0 & Dn0; IMM16	{ Dn0 = zext(IMM16) & Dn0; update_ZN_S32(Dn0); }
-:AND IMM32, Dn0 	is op8=0xFC; op4=0xE & op2m=0 & Dn0; IMM32	{ Dn0 = IMM32 & Dn0; update_ZN_S32(Dn0); }
+:AND Dm1, Dn0 		is op8=0xF2; op4=0 & Dm1 & Dn0 				{ Dn0 = Dm1 & Dn0; update_logic_flags(Dn0); }
+:AND IMM8, Dn0 		is op8=0xF8; op4=0xE & op2m=0 & Dn0; IMM8	{ Dn0 = zext(IMM8) & Dn0; update_logic_flags(Dn0); }
+:AND IMM16, Dn0 	is op8=0xFA; op4=0xE & op2m=0 & Dn0; IMM16	{ Dn0 = zext(IMM16) & Dn0; update_logic_flags(Dn0); }
+:AND IMM32, Dn0 	is op8=0xFC; op4=0xE & op2m=0 & Dn0; IMM32	{ Dn0 = IMM32 & Dn0; update_logic_flags(Dn0); }
 :AND IMM16, "PSW" 	is op8=0xFA; op8=0xFC; IMM16				{ PSW = zext(IMM16) & PSW; }
 
-:OR Dm1, Dn0 		is op8=0xF2; op4=1 & Dm1 & Dn0 				{ Dn0 = Dm1 | Dn0; update_ZN_S32(Dn0); }
-:OR IMM8, Dn0 		is op8=0xF8; op4=0xE & op2m=1 & Dn0; IMM8	{ Dn0 = zext(IMM8) | Dn0; update_ZN_S32(Dn0); }
-:OR IMM16, Dn0 		is op8=0xFA; op4=0xE & op2m=1 & Dn0; IMM16	{ Dn0 = zext(IMM16) | Dn0; update_ZN_S32(Dn0); }
-:OR IMM32, Dn0 		is op8=0xFC; op4=0xE & op2m=1 & Dn0; IMM32	{ Dn0 = IMM32 | Dn0; update_ZN_S32(Dn0); }
+:OR Dm1, Dn0 		is op8=0xF2; op4=1 & Dm1 & Dn0 				{ Dn0 = Dm1 | Dn0; update_logic_flags(Dn0); }
+:OR IMM8, Dn0 		is op8=0xF8; op4=0xE & op2m=1 & Dn0; IMM8	{ Dn0 = zext(IMM8) | Dn0; update_logic_flags(Dn0); }
+:OR IMM16, Dn0 		is op8=0xFA; op4=0xE & op2m=1 & Dn0; IMM16	{ Dn0 = zext(IMM16) | Dn0; update_logic_flags(Dn0); }
+:OR IMM32, Dn0 		is op8=0xFC; op4=0xE & op2m=1 & Dn0; IMM32	{ Dn0 = IMM32 | Dn0; update_logic_flags(Dn0); }
 :OR IMM16, "PSW" 	is op8=0xFA; op8=0xFD; IMM16				{ PSW = zext(IMM16) | PSW; }
 
-:XOR Dm1, Dn0 		is op8=0xF2; op4=2 & Dm1 & Dn0 				{ Dn0 = Dm1 ^ Dn0; update_ZN_S32(Dn0); }
-:XOR IMM16, Dn0 	is op8=0xFA; op4=0xE & op2m=2 & Dn0; IMM16	{ Dn0 = zext(IMM16) ^ Dn0; update_ZN_S32(Dn0); }
-:XOR IMM32, Dn0 	is op8=0xFC; op4=0xE & op2m=2 & Dn0; IMM32	{ Dn0 = IMM32 ^ Dn0; update_ZN_S32(Dn0); }
+:XOR Dm1, Dn0 		is op8=0xF2; op4=2 & Dm1 & Dn0 				{ Dn0 = Dm1 ^ Dn0; update_logic_flags(Dn0); }
+:XOR IMM16, Dn0 	is op8=0xFA; op4=0xE & op2m=2 & Dn0; IMM16	{ Dn0 = zext(IMM16) ^ Dn0; update_logic_flags(Dn0); }
+:XOR IMM32, Dn0 	is op8=0xFC; op4=0xE & op2m=2 & Dn0; IMM32	{ Dn0 = IMM32 ^ Dn0; update_logic_flags(Dn0); }
 
-:NOT Dm1, Dn0 		is op8=0xF2; op4=3 & Dm1 & Dn0 				{ Dn0 = Dm1 ^ Dn0; update_ZN_S32(Dn0); }
+:NOT Dn0 			is op8=0xF2; op4=3 & op2m=0 & Dn0 			{ Dn0 = ~Dn0; update_logic_flags(Dn0); }
 
 # bit instructions
 
-:BTST IMM8, Dn0 		is op8=0xF8; op4=0xE & op2m=3 & Dn0; IMM8	{ update_ZN_S32(zext(IMM8) & Dn0); }
-:BTST IMM16, Dn0 		is op8=0xFA; op4=0xE & op2m=3 & Dn0; IMM16	{ update_ZN_S32(zext(IMM16) & Dn0); }
-:BTST IMM32, Dn0 		is op8=0xFC; op4=0xE & op2m=3 & Dn0; IMM32	{ update_ZN_S32(IMM32 & Dn0); }
-:BTST IMM8, (D8, An0) 	is op8=0xFA; op4=0xf & op2m=2 & An0; D8; IMM8 	{ local addr:4 = (zext(D8) + An0); 	$(ZF) = ((*:1 addr) & IMM8) == 0; }
-:BTST IMM8, (IMM16) 	is op8=0xFE; op8=0x82; IMM16; IMM8 				{ local addr:4 = zext(IMM16); 		$(ZF) = ((*:1 addr) & IMM8) == 0; }
-:BTST IMM8, (IMM32) 	is op8=0xFE; op8=0x02; IMM32; IMM8 				{ local addr:4 = IMM32; 			$(ZF) = ((*:1 addr) & IMM8) == 0; }
+:BTST IMM8, Dn0 		is op8=0xF8; op4=0xE & op2m=3 & Dn0; IMM8	{ update_logic_flags(zext(IMM8) & Dn0); }
+:BTST IMM16, Dn0 		is op8=0xFA; op4=0xE & op2m=3 & Dn0; IMM16	{ update_logic_flags(zext(IMM16) & Dn0); }
+:BTST IMM32, Dn0 		is op8=0xFC; op4=0xE & op2m=3 & Dn0; IMM32	{ update_logic_flags(IMM32 & Dn0); }
+:BTST IMM8, (D8, An0) 	is op8=0xFA; op4=0xf & op2m=2 & An0; D8; IMM8 	{ local addr:4 = (sext(D8) + An0); local test:1 = (*:1 addr) & IMM8; update_byte_bit_flags(test); }
+:BTST IMM8, (IMM16) 	is op8=0xFE; op8=0x82; IMM16; IMM8 				{ local addr:4 = zext(IMM16); local test:1 = (*:1 addr) & IMM8; update_byte_bit_flags(test); }
+:BTST IMM8, (IMM32) 	is op8=0xFE; op8=0x02; IMM32; IMM8 				{ local addr:4 = IMM32; local test:1 = (*:1 addr) & IMM8; update_byte_bit_flags(test); }
 
-:BSET Dm1, (An0) 		is op8=0xF0; op4=0x8 & Dm1 & An0					{ local temp:1 = (*:1 An0); 		 $(ZF) = (temp & Dm1:1) == 0; 	   *:1 An0 = (temp | Dm1:1); }
-:BSET IMM8, (D8, An0) 	is op8=0xFA; op4=0xf & op2m=0 & An0; D8; IMM8		{ local addr:4 = (An0 + sext(D8)); 	local temp:1 = *:1 addr; $(ZF) = (temp & zext(IMM8)) == 0;		 		*:1 addr = (temp | zext(IMM8)); }
-:BSET IMM8, (IMM16) 	is op8=0xFE; op8=0x80; IMM16; IMM8					{ local addr:4 = zext(IMM16); 		local temp:1 = *:1 addr; 	 $(ZF) = (temp & zext(IMM8)) == 0; 	*:1 addr = (temp | zext(IMM8)); }
-:BSET IMM8, (IMM32) 	is op8=0xFE; op8=0x00; IMM32; IMM8					{ local temp:1 = (*:1  IMM32); 			 $(ZF) = (temp & zext(IMM8)) == 0; *:1 IMM32 = (temp | zext(IMM8)); }
+:BSET Dm1, (An0) 		is op8=0xF0; op4=0x8 & Dm1 & An0					{ local temp:1 = *:1 An0; local test:1 = temp & Dm1:1; update_byte_bit_flags(test); *:1 An0 = temp | Dm1:1; }
+:BSET IMM8, (D8, An0) 	is op8=0xFA; op4=0xf & op2m=0 & An0; D8; IMM8		{ local addr:4 = An0 + sext(D8); local temp:1 = *:1 addr; local test:1 = temp & IMM8; update_byte_bit_flags(test); *:1 addr = temp | IMM8; }
+:BSET IMM8, (IMM16) 	is op8=0xFE; op8=0x80; IMM16; IMM8					{ local addr:4 = zext(IMM16); local temp:1 = *:1 addr; local test:1 = temp & IMM8; update_byte_bit_flags(test); *:1 addr = temp | IMM8; }
+:BSET IMM8, (IMM32) 	is op8=0xFE; op8=0x00; IMM32; IMM8					{ local temp:1 = *:1 IMM32; local test:1 = temp & IMM8; update_byte_bit_flags(test); *:1 IMM32 = temp | IMM8; }
 
-:BCLR Dm1, (An0) 		is op8=0xF0; op4=0x9 & Dm1 & An0					{ local temp:1 = (*:1 An0); 		 $(ZF) = (temp & Dm1:1)  == 0; *:1 An0 = (temp | ~Dm1:1); }
-:BCLR IMM8, (D8, An0) 	is op8=0xFA; op4=0xf & op2m=1 & An0; D8; IMM8		{ local addr:4 = (An0 + sext(D8)); 	local temp:1 = *:1 addr; $(ZF) = (temp & IMM8) == 0; *:1 addr = (temp | ~zext(IMM8)); }
-:BCLR IMM8, (IMM16) 	is op8=0xFE; op8=0x81; IMM16; IMM8					{ local addr:4 = zext(IMM16); 		local temp:1 = *:1 addr; $(ZF) = (temp & IMM8) == 0;  *:1 addr = (temp | ~zext(IMM8)); }
-:BCLR IMM8, (IMM32) 	is op8=0xFE; op8=0x01; IMM32; IMM8					{ local temp:1 = (*:1  IMM32); 			 $(ZF) = (temp & IMM8) == 0; *:1 IMM32 = (temp |  ~zext(IMM8)); }
+:BCLR Dm1, (An0) 		is op8=0xF0; op4=0x9 & Dm1 & An0					{ local temp:1 = *:1 An0; local test:1 = temp & Dm1:1; update_byte_bit_flags(test); *:1 An0 = temp & ~Dm1:1; }
+:BCLR IMM8, (D8, An0) 	is op8=0xFA; op4=0xf & op2m=1 & An0; D8; IMM8		{ local addr:4 = An0 + sext(D8); local temp:1 = *:1 addr; local test:1 = temp & IMM8; update_byte_bit_flags(test); *:1 addr = temp & ~IMM8; }
+:BCLR IMM8, (IMM16) 	is op8=0xFE; op8=0x81; IMM16; IMM8					{ local addr:4 = zext(IMM16); local temp:1 = *:1 addr; local test:1 = temp & IMM8; update_byte_bit_flags(test); *:1 addr = temp & ~IMM8; }
+:BCLR IMM8, (IMM32) 	is op8=0xFE; op8=0x01; IMM32; IMM8					{ local temp:1 = *:1 IMM32; local test:1 = temp & IMM8; update_byte_bit_flags(test); *:1 IMM32 = temp & ~IMM8; }
 
 # shifters
 
-:ASR Dm1, Dn0 		is op8=0xF2; op4=0xb & Dm1 & Dn0 				{ local mask:1 = (Dm1 & 0x1f) != 0;  $(CF) = ($(CF) & ~mask) | (Dm1:1 & mask);  Dn0 = sext(Dn0 s>> (Dm1 & 0x1f));  update_ZN_S32(Dn0); }
-:ASR IMM8, Dn0 		is op8=0xF8; op4=0xc & op2m=2 & Dn0; IMM8 		{ local mask:1 = (IMM8 & 0x1f) != 0; $(CF) = ($(CF) & ~mask) | (IMM8 & mask); Dn0 = sext(Dn0 s>> (IMM8 & 0x1f)); update_ZN_S32(Dn0); }
+:ASR Dm1, Dn0 		is op8=0xF2; op4=0xb & Dm1 & Dn0 				{ $(CF) = Dn0:1 & 1; Dn0 = Dn0 s>> (Dm1 & 0x1f); update_ZN_S32(Dn0); }
+:ASR IMM8, Dn0 		is op8=0xF8; op4=0xc & op2m=2 & Dn0; IMM8 		{ $(CF) = Dn0:1 & 1; Dn0 = Dn0 s>> (IMM8 & 0x1f); update_ZN_S32(Dn0); }
 
-:LSR Dm1, Dn0 		is op8=0xF2; op4=0xa & Dm1 & Dn0 				{ local mask:1 = (Dm1 & 0x1f) != 0;  $(CF) = ($(CF) & ~mask) | (Dm1:1 & mask);  Dn0 = zext(Dn0 >> (Dm1 & 0x1f));  update_ZN_S32(Dn0); } # TODO: flags
-:LSR IMM8, Dn0 		is op8=0xF8; op4=0xc & op2m=1 & Dn0; IMM8 		{ local mask:1 = (IMM8 & 0x1f) != 0; $(CF) = ($(CF) & ~mask) | (IMM8 & mask); Dn0 = zext(Dn0 >> (IMM8 & 0x1f)); update_ZN_S32(Dn0); } # TODO: flags
+:LSR Dm1, Dn0 		is op8=0xF2; op4=0xa & Dm1 & Dn0 				{ $(CF) = Dn0:1 & 1; Dn0 = Dn0 >> (Dm1 & 0x1f); update_ZN_S32(Dn0); }
+:LSR IMM8, Dn0 		is op8=0xF8; op4=0xc & op2m=1 & Dn0; IMM8 		{ $(CF) = Dn0:1 & 1; Dn0 = Dn0 >> (IMM8 & 0x1f); update_ZN_S32(Dn0); }
 
 
-:ASL Dm1, Dn0 		is op8=0xF2; op4=0x9 & Dm1 & Dn0 				{ Dn0 = Dn0 << (Dm1 & 0x1f); }
-:ASL IMM8, Dn0 		is op8=0xF8; op4=0xc & op2m=0 & Dn0; IMM8 		{ Dn0 = Dn0 << (IMM8 & 0x1f); }
-:ASL2 Dn0 			is op4=0x5 & op2m=1 & Dn0 						{ Dn0 = (Dn0 << 2); }
+:ASL Dm1, Dn0 		is op8=0xF2; op4=0x9 & Dm1 & Dn0 				{ Dn0 = Dn0 << (Dm1 & 0x1f); update_ZN_S32(Dn0); }
+:ASL IMM8, Dn0 		is op8=0xF8; op4=0xc & op2m=0 & Dn0; IMM8 		{ Dn0 = Dn0 << (IMM8 & 0x1f); update_ZN_S32(Dn0); }
+:ASL2 Dn0 			is op4=0x5 & op2m=1 & Dn0 						{ Dn0 = Dn0 << 2; update_ZN_S32(Dn0); }
 
-:ROR Dn0 		is op8=0xF2; op4=0x8 & op2m=1 & Dn0 				{ mn_todo(); }
-:ROL Dn0 		is op8=0xF2; op4=0x8 & op2m=0 & Dn0 				{ mn_todo(); }
+:ROR Dn0 		is op8=0xF2; op4=0x8 & op2m=1 & Dn0 {
+	local oldcf:4 = zext($(CF));
+	$(CF) = Dn0:1 & 1;
+	Dn0 = (Dn0 >> 1) | (oldcf << 31);
+	$(VF) = 0;
+	update_ZN_S32(Dn0);
+}
+:ROL Dn0 		is op8=0xF2; op4=0x8 & op2m=0 & Dn0 {
+	local oldcf:4 = zext($(CF));
+	$(CF) = (Dn0 >> 31) != 0;
+	Dn0 = (Dn0 << 1) | oldcf;
+	$(VF) = 0;
+	update_ZN_S32(Dn0);
+}
 
 
 # branch
@@ -558,7 +808,7 @@ macro update_sub(a, b) {
 
 :BRA D8rel 	is op8=0xca; D8rel 				{ goto D8rel; }
 
-# NOTE: THis has inverted statements compared to above
+# Link branches use the inverse predicates of the ordinary branches above.
 :LEQ 	is op8=0xd8 				{ if ($(ZF) != 1)                     goto <end>; PC = LAR-4; goto [PC]; <end> } 
 :LNE 	is op8=0xd9 				{ if ($(ZF) != 0)                     goto <end>; PC = LAR-4; goto [PC]; <end> } 
 :LGT 	is op8=0xd1 				{ if (($(ZF) | ($(NF) ^ $(VF))) != 0) goto <end>; PC = LAR-4; goto [PC]; <end> }
@@ -580,47 +830,79 @@ macro update_sub(a, b) {
 :JMP D32rel 	is op8=0xDC; D32rel					{ goto D32rel; }
 
 
-# manual says no sub4 before moving retaddr to sp.
-# Think manual is right on this one as its same logic in gcc, but introduces annoyanes with ghidra usage. you see all the returnaddresses pushed to stack. 
-# Issue with having a -4 here is that variables gets desynced from actual function. sure you can fix it with cspec somehow but it still stays desynced
-# Maybe just remove the sp thing if youre just using decompiler as the call should work?
-# --
-# bootrom is also annoying here where they push in caller and clean up in callee.. 
-# we can probably assume stack is always delta zero in caller
-# will be inaccurate if you want to use sleigh for emulation tho
+# CALL stores its return address at mem32(SP), saves the encoded register list
+# below SP, allocates imm8 bytes, and writes the same return address to MDR.
+:CALL D16rel, RegsBrace, IMM8 is op8=0xCD; D16rel; RegsBrace; IMM8 {
+	*:4 SP = inst_next;
+	local mask:1 = RegsBrace;
+	local ptr:4 = SP;
+	push_call_regs(mask, ptr);
+	SP = SP - zext(IMM8);
+	MDR = inst_next;
+	call D16rel;
+}
+:CALL D32rel, RegsBrace, IMM8 is op8=0xDD; D32rel; RegsBrace; IMM8 {
+	*:4 SP = inst_next;
+	local mask:1 = RegsBrace;
+	local ptr:4 = SP;
+	push_call_regs(mask, ptr);
+	SP = SP - zext(IMM8);
+	MDR = inst_next;
+	call D32rel;
+}
 
-#:CALL D16rel, RegsBrace, IMM8		is op8=0xCD; D16rel; RegsBrace; IMM8		{ MDR = inst_next; *[ram]:4 SP = inst_next; mult_addr = SP; build RegsBrace; SP = SP - zext(IMM8); call D16rel; }
-#:CALL D32rel, RegsBrace, IMM8		is op8=0xDD; D32rel; RegsBrace; IMM8		{ MDR = inst_next; *[ram]:4 SP = inst_next; mult_addr = SP; build RegsBrace; SP = SP - zext(IMM8); call D32rel; }
-#:CALL D16rel, RegsBrace, IMM8		is op8=0xCD; D16rel; RegsBrace; IMM8		{ MDR = inst_next; mult_addr = SP; build RegsBrace; SP = SP - zext(IMM8); call D16rel; }
-#:CALL D32rel, RegsBrace, IMM8		is op8=0xDD; D32rel; RegsBrace; IMM8		{ MDR = inst_next; mult_addr = SP; build RegsBrace; SP = SP - zext(IMM8); call D32rel; }
-#:CALL D16rel, RegsBrace, IMM8		is op8=0xCD; D16rel; RegsBrace; IMM8		{ MDR = inst_next; mult_addr = SP; build RegsBrace; SP = SP - zext(IMM8); call D16rel; SP = SP + zext(IMM8); }
-#:CALL D32rel, RegsBrace, IMM8		is op8=0xDD; D32rel; RegsBrace; IMM8		{ MDR = inst_next; mult_addr = SP; build RegsBrace; SP = SP - zext(IMM8); call D32rel; SP = SP + zext(IMM8); }
-# does this work? lmao
-:CALL D16rel, RegsBrace, IMM8		is op8=0xCD; D16rel; RegsBrace & PopRegsBrace; IMM8		{ MDR = inst_next; mult_addr = SP; build RegsBrace; SP = SP - zext(IMM8); call D16rel; mult_addr = SP; build PopRegsBrace; SP = SP + zext(IMM8); }
-:CALL D32rel, RegsBrace, IMM8		is op8=0xDD; D32rel; RegsBrace & PopRegsBrace; IMM8		{ MDR = inst_next; mult_addr = SP; build RegsBrace; SP = SP - zext(IMM8); call D32rel; mult_addr = SP; build PopRegsBrace; SP = SP + zext(IMM8); }
+# CALLS writes the return address to both mem32(SP) and MDR without changing SP.
+:CALLS (An0)		is op8=0xF0; op4=0xF & op2m=0 & An0		{ *:4 SP = inst_next; MDR = inst_next; call [An0]; }
+:CALLS D16rel		is op8=0xFA; op8=0xFF; D16rel			{ *:4 SP = inst_next; MDR = inst_next; call D16rel; }
+:CALLS D32rel		is op8=0xFC; op8=0xFF; D32rel			{ *:4 SP = inst_next; MDR = inst_next; call D32rel; }
 
-#:CALLS (An0)		is op8=0xF0; op4=0xF & op2m=0 & An0		{ *:4 SP = inst_next; MDR = inst_next; call [An0]; }
-#:CALLS D16rel		is op8=0xFA; op8=0xFF; D16rel			{ *:4 SP = inst_next; MDR = inst_next; call D16rel; }
-#:CALLS D32rel		is op8=0xFC; op8=0xFF; D32rel			{ *:4 SP = inst_next; MDR = inst_next; call D32rel; }
-:CALLS (An0)		is op8=0xF0; op4=0xF & op2m=0 & An0		{ MDR = inst_next; call [An0]; }
-:CALLS D16rel		is op8=0xFA; op8=0xFF; D16rel			{ *:4 MDR = inst_next; call D16rel; }
-:CALLS D32rel		is op8=0xFC; op8=0xFF; D32rel			{ *:4 MDR = inst_next; call D32rel; }
+:RET PopRegsBrace, IMM8 is op8=0xDF; PopRegsBrace; IMM8 {
+	SP = SP + zext(IMM8);
+	local return_address:4 = *:4 SP;
+	local mask:1 = PopRegsBrace;
+	local ptr:4 = SP;
+	pop_return_regs(mask, ptr);
+	PC = return_address;
+	return [PC];
+}
+:RETF PopRegsBrace, IMM8 is op8=0xDE; PopRegsBrace; IMM8 {
+	SP = SP + zext(IMM8);
+	local return_address:4 = MDR;
+	local mask:1 = PopRegsBrace;
+	local ptr:4 = SP;
+	pop_return_regs(mask, ptr);
+	PC = return_address;
+	return [PC];
+}
+:RETS 						is op8=0xF0; op8=0xFC			{ PC = *:4 SP; return [PC]; }
 
-:RET PopRegsBrace, IMM8		is op8=0xDF; PopRegsBrace; IMM8	{ SP = SP + zext(IMM8); mult_addr=SP; build PopRegsBrace; PC = *SP; return [PC]; }
-:RETF PopRegsBrace, IMM8	is op8=0xDE; PopRegsBrace; IMM8	{ SP = SP + zext(IMM8); mult_addr=SP; build PopRegsBrace; PC = MDR; return [PC]; }
-:RETS 						is op8=0xF0; op8=0xFC			{ PC = *SP; SP = SP + 4; return [PC]; }
-
-# JSR doesnt exist?
-
-# RTS??
 :RTI 			is op8=0xF0; op8=0xFD			{ PSW = *:2 SP; PC = *:4 (SP + 4); SP = SP + 8; return [PC]; }
 :TRAP 			is op8=0xF0; op8=0xFE			{ *[ram]:4 SP = inst_next; PC = 0x40000010; goto [PC]; }
 
+# GNU calls opcode ff BREAK; Panasonic documents it as the debugger PI
+# instruction.  It saves the exception frame and transfers to TBR+0x08.
+:BREAK is op8=0xFF {
+	*:4 (SP - 4) = inst_next;
+	# PSW is the common low half of EPSW in the AM33 register overlay.
+	local saved_psw:4 = zext(PSW);
+	*:4 (SP - 8) = saved_psw;
+	SP = SP - 8;
+	PC = (TBR & 0xff000000) | 8;
+	goto [PC];
+}
+
 :NOP 			is op8=0xCB			{ }
 
-# Only documented in igen? seems to be used for mn103 based cameras only? 
-# Only generated by their internal compiler probably?
+# RTM is architecturally privileged/implementation-defined in the available
+# references.  GNU decodes it but its simulator deliberately aborts, so retain
+# the control-flow fallthrough while exposing the state change as a named
+# userop instead of inventing semantics.
+:RTM 			is op8=0xF0; op8=0xFF	{ mn_rtm(); }
 
+# MN103S/AM30 extended operations documented by the Panasonic manuals and GNU
+# simulator descriptions.
+
+@ifndef MN103_AM33
 :GETX "MDRQ", Dn0 		is op8=0xf6; op4=0xf & Dm1    & Dn0			{ Dn0 = MDRQ; update_ZN_S32(Dn0); }
 :PUTX Dn0, "MDRQ" 		is op8=0xf5; op4=0x0 & Dm1    & Dn0			{ MDRQ = Dn0; }
 
@@ -634,145 +916,175 @@ macro update_sub(a, b) {
 :MULQU IMM16, Dn0 		is op8=0xfb; op4=0x1 & op2m=1 & Dn0; IMM16	{ local r:8=zext(IMM16)*zext(Dn0); Dn0=r:4; MDRQ=r(4); update_ZN_S32(Dn0); }
 :MULQU IMM32, Dn0 		is op8=0xfd; op4=0x1 & op2m=1 & Dn0; IMM32	{ local r:8=zext(IMM32)*zext(Dn0); Dn0=r:4; MDRQ=r(4); update_ZN_S32(Dn0); }
 
-:SAT16 Dm1, Dn0 		is op8=0xf6; op4=0x4 & Dm1    & Dn0			{ mn_todo(); }
-:SAT24 Dm1, Dn0 		is op8=0xf6; op4=0x5 & Dm1    & Dn0			{ mn_todo(); }
-:BSCH Dm1, Dn0 		  is op8=0xf6; op4=0x7 & Dm1    & Dn0			{ mn_todo(); }
+:SAT16 Dm1, Dn0 		is op8=0xf6; op4=0x4 & Dm1    & Dn0 {
+	Dn0 = Dm1;
+	if (Dm1 s> 0x00007fff) goto <positive>;
+	if (Dm1 s< 0xffff8000) goto <negative>;
+	goto <done>;
+<positive>
+	Dn0 = 0x00007fff;
+	goto <done>;
+<negative>
+	Dn0 = 0xffff8000;
+<done>
+}
+:SAT24 Dm1, Dn0 		is op8=0xf6; op4=0x5 & Dm1    & Dn0 {
+	Dn0 = Dm1;
+	if (Dm1 s> 0x007fffff) goto <positive>;
+	if (Dm1 s< 0xff800000) goto <negative>;
+	goto <done>;
+<positive>
+	Dn0 = 0x007fffff;
+	goto <done>;
+<negative>
+	Dn0 = 0xff800000;
+<done>
+}
+:BSCH Dm1, Dn0 		  is op8=0xf6; op4=0x7 & Dm1    & Dn0 {
+	local shifted:4 = Dm1 << (Dn0 & 0x1f);
+	$(CF) = shifted != 0;
+}
 
-# theres no point in defining undefined instructions?
+# The manual reserves UDF encodings for processor-specific extensions.  It
+# specifies operand/result shape, but deliberately does not specify the
+# operation.  AM30 gives a few of these encodings concrete meanings above;
+# preserve those meanings and expose every remaining base-ISA encoding through
+# named userops so instruction boundaries and control flow remain recoverable.
+udf_result_reg: "UDF02" is op4=0x2 { export  2:1; }
+udf_result_reg: "UDF03" is op4=0x3 { export  3:1; }
+udf_result_reg: "UDF06" is op4=0x6 { export  6:1; }
+udf_result_reg: "UDF08" is op4=0x8 { export  8:1; }
+udf_result_reg: "UDF09" is op4=0x9 { export  9:1; }
+udf_result_reg: "UDF10" is op4=0xa { export 10:1; }
+udf_result_reg: "UDF11" is op4=0xb { export 11:1; }
+udf_result_reg: "UDF12" is op4=0xc { export 12:1; }
+udf_result_reg: "UDF13" is op4=0xd { export 13:1; }
+udf_result_reg: "UDF14" is op4=0xe { export 14:1; }
 
-# define pcodeop udf;
-# :UDF00 Dm1, Dn0 		is op8=0xf6; op4=0x0 & Dm1    & Dn0			{ Dn0 = udf( 0:1, Dm1); }
-# :UDF00 SIMM8, Dn0 		is op8=0xf9; op4=0x0 & op2m=0 & Dn0; SIMM8	{ Dn0 = udf( 0:1, SIMM8); }
-# :UDF00 SIMM16, Dn0 		is op8=0xfb; op4=0x0 & op2m=0 & Dn0; SIMM16	{ Dn0 = udf( 0:1, SIMM16); }
-# :UDF00 IMM32, Dn0 		is op8=0xfd; op4=0x0 & op2m=0 & Dn0; IMM32	{ Dn0 = udf( 0:1, IMM32); }
-# :UDF01 Dm1, Dn0 		is op8=0xf6; op4=0x1 & Dm1    & Dn0			{ Dn0 = udf( 1:1, Dm1); }
-# :UDF01 SIMM8, Dn0 		is op8=0xf9; op4=0x1 & op2m=0 & Dn0; SIMM8	{ Dn0 = udf( 1:1, SIMM8); }
-# :UDF01 SIMM16, Dn0 		is op8=0xfb; op4=0x1 & op2m=0 & Dn0; SIMM16	{ Dn0 = udf( 1:1, SIMM16); }
-# :UDF01 IMM32, Dn0 		is op8=0xfd; op4=0x1 & op2m=0 & Dn0; IMM32	{ Dn0 = udf( 1:1, IMM32); }
-# :UDF02 Dm1, Dn0 		is op8=0xf6; op4=0x2 & Dm1    & Dn0			{ Dn0 = udf( 2:1, Dm1); }
-# :UDF02 SIMM8, Dn0 		is op8=0xf9; op4=0x2 & op2m=0 & Dn0; SIMM8	{ Dn0 = udf( 2:1, SIMM8); }
-# :UDF02 SIMM16, Dn0 		is op8=0xfb; op4=0x2 & op2m=0 & Dn0; SIMM16	{ Dn0 = udf( 2:1, SIMM16); }
-# :UDF02 IMM32, Dn0 		is op8=0xfd; op4=0x2 & op2m=0 & Dn0; IMM32	{ Dn0 = udf( 2:1, IMM32); }
-# :UDF03 Dm1, Dn0 		is op8=0xf6; op4=0x3 & Dm1    & Dn0			{ Dn0 = udf( 3:1, Dm1); }
-# :UDF03 SIMM8, Dn0 		is op8=0xf9; op4=0x3 & op2m=0 & Dn0; SIMM8	{ Dn0 = udf( 3:1, SIMM8); }
-# :UDF03 SIMM16, Dn0 		is op8=0xfb; op4=0x3 & op2m=0 & Dn0; SIMM16	{ Dn0 = udf( 3:1, SIMM16); }
-# :UDF03 IMM32, Dn0 		is op8=0xfd; op4=0x3 & op2m=0 & Dn0; IMM32	{ Dn0 = udf( 3:1, IMM32); }
-# :UDF04 Dm1, Dn0 		is op8=0xf6; op4=0x4 & Dm1    & Dn0			{ Dn0 = udf( 4:1, Dm1); }
-# :UDF04 SIMM8, Dn0 		is op8=0xf9; op4=0x4 & op2m=0 & Dn0; SIMM8	{ Dn0 = udf( 4:1, SIMM8); }
-# :UDF04 SIMM16, Dn0 		is op8=0xfb; op4=0x4 & op2m=0 & Dn0; SIMM16	{ Dn0 = udf( 4:1, SIMM16); }
-# :UDF04 IMM32, Dn0 		is op8=0xfd; op4=0x4 & op2m=0 & Dn0; IMM32	{ Dn0 = udf( 4:1, IMM32); }
-# :UDF05 Dm1, Dn0 		is op8=0xf6; op4=0x5 & Dm1    & Dn0			{ Dn0 = udf( 5:1, Dm1); }
-# :UDF05 SIMM8, Dn0 		is op8=0xf9; op4=0x5 & op2m=0 & Dn0; SIMM8	{ Dn0 = udf( 5:1, SIMM8); }
-# :UDF05 SIMM16, Dn0 		is op8=0xfb; op4=0x5 & op2m=0 & Dn0; SIMM16	{ Dn0 = udf( 5:1, SIMM16); }
-# :UDF05 IMM32, Dn0 		is op8=0xfd; op4=0x5 & op2m=0 & Dn0; IMM32	{ Dn0 = udf( 5:1, IMM32); }
-# :UDF06 Dm1, Dn0 		is op8=0xf6; op4=0x6 & Dm1    & Dn0			{ Dn0 = udf( 6:1, Dm1); }
-# :UDF06 SIMM8, Dn0 		is op8=0xf9; op4=0x6 & op2m=0 & Dn0; SIMM8	{ Dn0 = udf( 6:1, SIMM8); }
-# :UDF06 SIMM16, Dn0 		is op8=0xfb; op4=0x6 & op2m=0 & Dn0; SIMM16	{ Dn0 = udf( 6:1, SIMM16); }
-# :UDF06 IMM32, Dn0 		is op8=0xfd; op4=0x6 & op2m=0 & Dn0; IMM32	{ Dn0 = udf( 6:1, IMM32); }
-# :UDF07 Dm1, Dn0 		is op8=0xf6; op4=0x7 & Dm1    & Dn0			{ Dn0 = udf( 7:1, Dm1); }
-# :UDF07 SIMM8, Dn0 		is op8=0xf9; op4=0x7 & op2m=0 & Dn0; SIMM8	{ Dn0 = udf( 7:1, SIMM8); }
-# :UDF07 SIMM16, Dn0 		is op8=0xfb; op4=0x7 & op2m=0 & Dn0; SIMM16	{ Dn0 = udf( 7:1, SIMM16); }
-# :UDF07 IMM32, Dn0 		is op8=0xfd; op4=0x7 & op2m=0 & Dn0; IMM32	{ Dn0 = udf( 7:1, IMM32); }
-# :UDF08 Dm1, Dn0 		is op8=0xf6; op4=0x8 & Dm1    & Dn0			{ Dn0 = udf( 8:1, Dm1); }
-# :UDF08 SIMM8, Dn0 		is op8=0xf9; op4=0x8 & op2m=0 & Dn0; SIMM8	{ Dn0 = udf( 8:1, SIMM8); }
-# :UDF08 SIMM16, Dn0 		is op8=0xfb; op4=0x8 & op2m=0 & Dn0; SIMM16	{ Dn0 = udf( 8:1, SIMM16); }
-# :UDF08 IMM32, Dn0 		is op8=0xfd; op4=0x8 & op2m=0 & Dn0; IMM32	{ Dn0 = udf( 8:1, IMM32); }
-# :UDF09 Dm1, Dn0 		is op8=0xf6; op4=0x9 & Dm1    & Dn0			{ Dn0 = udf( 9:1, Dm1); }
-# :UDF09 SIMM8, Dn0 		is op8=0xf9; op4=0x9 & op2m=0 & Dn0; SIMM8	{ Dn0 = udf( 9:1, SIMM8); }
-# :UDF09 SIMM16, Dn0 		is op8=0xfb; op4=0x9 & op2m=0 & Dn0; SIMM16	{ Dn0 = udf( 9:1, SIMM16); }
-# :UDF09 IMM32, Dn0 		is op8=0xfd; op4=0x9 & op2m=0 & Dn0; IMM32	{ Dn0 = udf( 9:1, IMM32); }
-# :UDF10 Dm1, Dn0 		is op8=0xf6; op4=0xa & Dm1    & Dn0			{ Dn0 = udf(10:1, Dm1); }
-# :UDF10 SIMM8, Dn0 		is op8=0xf9; op4=0xa & op2m=0 & Dn0; SIMM8	{ Dn0 = udf(10:1, SIMM8); }
-# :UDF10 SIMM16, Dn0 		is op8=0xfb; op4=0xa & op2m=0 & Dn0; SIMM16	{ Dn0 = udf(10:1, SIMM16); }
-# :UDF10 IMM32, Dn0 		is op8=0xfd; op4=0xa & op2m=0 & Dn0; IMM32	{ Dn0 = udf(10:1, IMM32); }
-# :UDF11 Dm1, Dn0 		is op8=0xf6; op4=0xb & Dm1    & Dn0			{ Dn0 = udf(11:1, Dm1); }
-# :UDF11 SIMM8, Dn0 		is op8=0xf9; op4=0xb & op2m=0 & Dn0; SIMM8	{ Dn0 = udf(11:1, SIMM8); }
-# :UDF11 SIMM16, Dn0 		is op8=0xfb; op4=0xb & op2m=0 & Dn0; SIMM16	{ Dn0 = udf(11:1, SIMM16); }
-# :UDF11 IMM32, Dn0 		is op8=0xfd; op4=0xb & op2m=0 & Dn0; IMM32	{ Dn0 = udf(11:1, IMM32); }
-# :UDF12 Dm1, Dn0 		is op8=0xf6; op4=0xc & Dm1    & Dn0			{ Dn0 = udf(12:1, Dm1); }
-# :UDF12 SIMM8, Dn0 		is op8=0xf9; op4=0xc & op2m=0 & Dn0; SIMM8	{ Dn0 = udf(12:1, SIMM8); }
-# :UDF12 SIMM16, Dn0 		is op8=0xfb; op4=0xc & op2m=0 & Dn0; SIMM16	{ Dn0 = udf(12:1, SIMM16); }
-# :UDF12 IMM32, Dn0 		is op8=0xfd; op4=0xc & op2m=0 & Dn0; IMM32	{ Dn0 = udf(12:1, IMM32); }
-# :UDF13 Dm1, Dn0 		is op8=0xf6; op4=0xd & Dm1    & Dn0			{ Dn0 = udf(13:1, Dm1); }
-# :UDF13 SIMM8, Dn0 		is op8=0xf9; op4=0xd & op2m=0 & Dn0; SIMM8	{ Dn0 = udf(13:1, SIMM8); }
-# :UDF13 SIMM16, Dn0 		is op8=0xfb; op4=0xd & op2m=0 & Dn0; SIMM16	{ Dn0 = udf(13:1, SIMM16); }
-# :UDF13 IMM32, Dn0 		is op8=0xfd; op4=0xd & op2m=0 & Dn0; IMM32	{ Dn0 = udf(13:1, IMM32); }
-# :UDF14 Dm1, Dn0 		is op8=0xf6; op4=0xe & Dm1    & Dn0			{ Dn0 = udf(14:1, Dm1); }
-# :UDF14 SIMM8, Dn0 		is op8=0xf9; op4=0xe & op2m=0 & Dn0; SIMM8	{ Dn0 = udf(14:1, SIMM8); }
-# :UDF14 SIMM16, Dn0 		is op8=0xfb; op4=0xe & op2m=0 & Dn0; SIMM16	{ Dn0 = udf(14:1, SIMM16); }
-# :UDF14 IMM32, Dn0 		is op8=0xfd; op4=0xe & op2m=0 & Dn0; IMM32	{ Dn0 = udf(14:1, IMM32); }
-# :UDF15 Dm1, Dn0 		is op8=0xf6; op4=0xf & Dm1    & Dn0			{ Dn0 = udf(15:1, Dm1); }
-# :UDF15 SIMM8, Dn0 		is op8=0xf9; op4=0xf & op2m=0 & Dn0; SIMM8	{ Dn0 = udf(15:1, SIMM8); }
-# :UDF15 SIMM16, Dn0 		is op8=0xfb; op4=0xf & op2m=0 & Dn0; SIMM16	{ Dn0 = udf(15:1, SIMM16); }
-# :UDF15 IMM32, Dn0 		is op8=0xfd; op4=0xf & op2m=0 & Dn0; IMM32	{ Dn0 = udf(15:1, IMM32); }
-# 
-# 
-# 
-# :UDF20 Dm1, Dn0 		is op8=0xf5; op4=0x0 & Dm1    & Dn0			{ Dn0 = udf(20:1, Dm1); }
-# :UDF21 Dm1, Dn0 		is op8=0xf5; op4=0x1 & Dm1    & Dn0			{ Dn0 = udf(21:1, Dm1); }
-# :UDF22 Dm1, Dn0 		is op8=0xf5; op4=0x2 & Dm1    & Dn0			{ Dn0 = udf(22:1, Dm1); }
-# :UDF23 Dm1, Dn0 		is op8=0xf5; op4=0x3 & Dm1    & Dn0			{ Dn0 = udf(23:1, Dm1); }
-# :UDF24 Dm1, Dn0 		is op8=0xf5; op4=0x4 & Dm1    & Dn0			{ Dn0 = udf(24:1, Dm1); }
-# :UDF25 Dm1, Dn0 		is op8=0xf5; op4=0x5 & Dm1    & Dn0			{ Dn0 = udf(25:1, Dm1); }
-# :UDF26 Dm1, Dn0 		is op8=0xf5; op4=0x6 & Dm1    & Dn0			{ Dn0 = udf(26:1, Dm1); }
-# :UDF27 Dm1, Dn0 		is op8=0xf5; op4=0x7 & Dm1    & Dn0			{ Dn0 = udf(27:1, Dm1); }
-# :UDF28 Dm1, Dn0 		is op8=0xf5; op4=0x8 & Dm1    & Dn0			{ Dn0 = udf(28:1, Dm1); }
-# :UDF29 Dm1, Dn0 		is op8=0xf5; op4=0x9 & Dm1    & Dn0			{ Dn0 = udf(29:1, Dm1); }
-# :UDF30 Dm1, Dn0 		is op8=0xf5; op4=0xa & Dm1    & Dn0			{ Dn0 = udf(30:1, Dm1); }
-# :UDF31 Dm1, Dn0 		is op8=0xf5; op4=0xb & Dm1    & Dn0			{ Dn0 = udf(31:1, Dm1); }
-# :UDF32 Dm1, Dn0 		is op8=0xf5; op4=0xc & Dm1    & Dn0			{ Dn0 = udf(32:1, Dm1); }
-# :UDF33 Dm1, Dn0 		is op8=0xf5; op4=0xd & Dm1    & Dn0			{ Dn0 = udf(33:1, Dm1); }
-# :UDF34 Dm1, Dn0 		is op8=0xf5; op4=0xe & Dm1    & Dn0			{ Dn0 = udf(34:1, Dm1); }
-# :UDF35 Dm1, Dn0 		is op8=0xf5; op4=0xf & Dm1    & Dn0			{ Dn0 = udf(35:1, Dm1); }
-# 
-# 
-# define pcodeop udfu;
-# :UDFU00 IMM8, Dn0 		is op8=0xf9; op4=0x0 & op2m=1 & Dn0; IMM8	{ Dn0 = udfu( 0:1, IMM8); }
-# :UDFU00 IMM16, Dn0 	    is op8=0xfb; op4=0x0 & op2m=1 & Dn0; IMM16	{ Dn0 = udfu( 0:1, IMM16); }
-# :UDFU00 IMM32, Dn0 		is op8=0xfd; op4=0x0 & op2m=1 & Dn0; IMM32	{ Dn0 = udfu( 0:1, IMM32); }
-# :UDFU01 IMM8, Dn0 		is op8=0xf9; op4=0x1 & op2m=1 & Dn0; IMM8	{ Dn0 = udfu( 1:1, IMM8); }
-# :UDFU01 IMM16, Dn0 		is op8=0xfb; op4=0x1 & op2m=1 & Dn0; IMM16	{ Dn0 = udfu( 1:1, IMM16); }
-# :UDFU01 IMM32, Dn0 		is op8=0xfd; op4=0x1 & op2m=1 & Dn0; IMM32	{ Dn0 = udfu( 1:1, IMM32); }
-# :UDFU02 IMM8, Dn0 		is op8=0xf9; op4=0x2 & op2m=1 & Dn0; IMM8	{ Dn0 = udfu( 2:1, IMM8); }
-# :UDFU02 IMM16, Dn0 		is op8=0xfb; op4=0x2 & op2m=1 & Dn0; IMM16	{ Dn0 = udfu( 2:1, IMM16); }
-# :UDFU02 IMM32, Dn0 		is op8=0xfd; op4=0x2 & op2m=1 & Dn0; IMM32	{ Dn0 = udfu( 2:1, IMM32); }
-# :UDFU03 IMM8, Dn0 		is op8=0xf9; op4=0x3 & op2m=1 & Dn0; IMM8	{ Dn0 = udfu( 3:1, IMM8); }
-# :UDFU03 IMM16, Dn0 	    is op8=0xfb; op4=0x3 & op2m=1 & Dn0; IMM16	{ Dn0 = udfu( 3:1, IMM16); }
-# :UDFU03 IMM32, Dn0 		is op8=0xfd; op4=0x3 & op2m=1 & Dn0; IMM32	{ Dn0 = udfu( 3:1, IMM32); }
-# :UDFU04 IMM8, Dn0 		is op8=0xf9; op4=0x4 & op2m=1 & Dn0; IMM8	{ Dn0 = udfu( 4:1, IMM8); }
-# :UDFU04 IMM16, Dn0 	    is op8=0xfb; op4=0x4 & op2m=1 & Dn0; IMM16	{ Dn0 = udfu( 4:1, IMM16); }
-# :UDFU04 IMM32, Dn0 		is op8=0xfd; op4=0x4 & op2m=1 & Dn0; IMM32	{ Dn0 = udfu( 4:1, IMM32); }
-# :UDFU05 IMM8, Dn0 		is op8=0xf9; op4=0x5 & op2m=1 & Dn0; IMM8	{ Dn0 = udfu( 5:1, IMM8); }
-# :UDFU05 IMM16, Dn0 	    is op8=0xfb; op4=0x5 & op2m=1 & Dn0; IMM16	{ Dn0 = udfu( 5:1, IMM16); }
-# :UDFU05 IMM32, Dn0 		is op8=0xfd; op4=0x5 & op2m=1 & Dn0; IMM32	{ Dn0 = udfu( 5:1, IMM32); }
-# :UDFU06 IMM8, Dn0 		is op8=0xf9; op4=0x6 & op2m=1 & Dn0; IMM8	{ Dn0 = udfu( 6:1, IMM8); }
-# :UDFU06 IMM16, Dn0 	    is op8=0xfb; op4=0x6 & op2m=1 & Dn0; IMM16	{ Dn0 = udfu( 6:1, IMM16); }
-# :UDFU06 IMM32, Dn0 		is op8=0xfd; op4=0x6 & op2m=1 & Dn0; IMM32	{ Dn0 = udfu( 6:1, IMM32); }
-# :UDFU07 IMM8, Dn0 		is op8=0xf9; op4=0x7 & op2m=1 & Dn0; IMM8	{ Dn0 = udfu( 7:1, IMM8); }
-# :UDFU07 IMM16, Dn0 	    is op8=0xfb; op4=0x7 & op2m=1 & Dn0; IMM16	{ Dn0 = udfu( 7:1, IMM16); }
-# :UDFU07 IMM32, Dn0 		is op8=0xfd; op4=0x7 & op2m=1 & Dn0; IMM32	{ Dn0 = udfu( 7:1, IMM32); }
-# :UDFU08 IMM8, Dn0 		is op8=0xf9; op4=0x8 & op2m=1 & Dn0; IMM8	{ Dn0 = udfu( 8:1, IMM8); }
-# :UDFU08 IMM16, Dn0 	    is op8=0xfb; op4=0x8 & op2m=1 & Dn0; IMM16	{ Dn0 = udfu( 8:1, IMM16); }
-# :UDFU08 IMM32, Dn0 		is op8=0xfd; op4=0x8 & op2m=1 & Dn0; IMM32	{ Dn0 = udfu( 8:1, IMM32); }
-# :UDFU09 IMM8, Dn0 		is op8=0xf9; op4=0x9 & op2m=1 & Dn0; IMM8	{ Dn0 = udfu( 9:1, IMM8); }
-# :UDFU09 IMM16, Dn0 	    is op8=0xfb; op4=0x9 & op2m=1 & Dn0; IMM16	{ Dn0 = udfu( 9:1, IMM16); }
-# :UDFU09 IMM32, Dn0 		is op8=0xfd; op4=0x9 & op2m=1 & Dn0; IMM32	{ Dn0 = udfu( 9:1, IMM32); }
-# :UDFU10 IMM8, Dn0 		is op8=0xf9; op4=0xa & op2m=1 & Dn0; IMM8	{ Dn0 = udfu(10:1, IMM8); }
-# :UDFU10 IMM16, Dn0 	    is op8=0xfb; op4=0xa & op2m=1 & Dn0; IMM16	{ Dn0 = udfu(10:1, IMM16); }
-# :UDFU10 IMM32, Dn0 		is op8=0xfd; op4=0xa & op2m=1 & Dn0; IMM32	{ Dn0 = udfu(10:1, IMM32); }
-# :UDFU11 IMM8, Dn0 		is op8=0xf9; op4=0xb & op2m=1 & Dn0; IMM8	{ Dn0 = udfu(11:1, IMM8); }
-# :UDFU11 IMM16, Dn0 	    is op8=0xfb; op4=0xb & op2m=1 & Dn0; IMM16	{ Dn0 = udfu(11:1, IMM16); }
-# :UDFU11 IMM32, Dn0 		is op8=0xfd; op4=0xb & op2m=1 & Dn0; IMM32	{ Dn0 = udfu(11:1, IMM32); }
-# :UDFU12 IMM8, Dn0 		is op8=0xf9; op4=0xc & op2m=1 & Dn0; IMM8	{ Dn0 = udfu(12:1, IMM8); }
-# :UDFU12 IMM16, Dn0 	    is op8=0xfb; op4=0xc & op2m=1 & Dn0; IMM16	{ Dn0 = udfu(12:1, IMM16); }
-# :UDFU12 IMM32, Dn0 		is op8=0xfd; op4=0xc & op2m=1 & Dn0; IMM32	{ Dn0 = udfu(12:1, IMM32); }
-# :UDFU13 IMM8, Dn0 		is op8=0xf9; op4=0xd & op2m=1 & Dn0; IMM8	{ Dn0 = udfu(13:1, IMM8); }
-# :UDFU13 IMM16, Dn0 	    is op8=0xfb; op4=0xd & op2m=1 & Dn0; IMM16	{ Dn0 = udfu(13:1, IMM16); }
-# :UDFU13 IMM32, Dn0 		is op8=0xfd; op4=0xd & op2m=1 & Dn0; IMM32	{ Dn0 = udfu(13:1, IMM32); }
-# :UDFU14 IMM8, Dn0 		is op8=0xf9; op4=0xe & op2m=1 & Dn0; IMM8	{ Dn0 = udfu(14:1, IMM8); }
-# :UDFU14 IMM16, Dn0 	    is op8=0xfb; op4=0xe & op2m=1 & Dn0; IMM16	{ Dn0 = udfu(14:1, IMM16); }
-# :UDFU14 IMM32, Dn0 		is op8=0xfd; op4=0xe & op2m=1 & Dn0; IMM32	{ Dn0 = udfu(14:1, IMM32); }
-# :UDFU15 IMM8, Dn0 		is op8=0xf9; op4=0xf & op2m=1 & Dn0; IMM8	{ Dn0 = udfu(15:1, IMM8); }
-# :UDFU15 IMM16, Dn0 	    is op8=0xfb; op4=0xf & op2m=1 & Dn0; IMM16	{ Dn0 = udfu(15:1, IMM16); }
-# :UDFU15 IMM32, Dn0 		is op8=0xfd; op4=0xf & op2m=1 & Dn0; IMM32	{ Dn0 = udfu(15:1, IMM32); }
+udf_effect_reg: "UDF21" is op4=0x1 { export 21:1; }
+udf_effect_reg: "UDF22" is op4=0x2 { export 22:1; }
+udf_effect_reg: "UDF23" is op4=0x3 { export 23:1; }
+udf_effect_reg: "UDF24" is op4=0x4 { export 24:1; }
+udf_effect_reg: "UDF25" is op4=0x5 { export 25:1; }
+udf_effect_reg: "UDF26" is op4=0x6 { export 26:1; }
+udf_effect_reg: "UDF27" is op4=0x7 { export 27:1; }
+udf_effect_reg: "UDF28" is op4=0x8 { export 28:1; }
+udf_effect_reg: "UDF29" is op4=0x9 { export 29:1; }
+udf_effect_reg: "UDF30" is op4=0xa { export 30:1; }
+udf_effect_reg: "UDF31" is op4=0xb { export 31:1; }
+udf_effect_reg: "UDF32" is op4=0xc { export 32:1; }
+udf_effect_reg: "UDF33" is op4=0xd { export 33:1; }
+udf_effect_reg: "UDF34" is op4=0xe { export 34:1; }
+udf_effect_reg: "UDF35" is op4=0xf { export 35:1; }
 
+udf_result_s: "UDF01" is op4=0x1 { export  1:1; }
+udf_result_s: "UDF02" is op4=0x2 { export  2:1; }
+udf_result_s: "UDF03" is op4=0x3 { export  3:1; }
+udf_result_s: "UDF04" is op4=0x4 { export  4:1; }
+udf_result_s: "UDF05" is op4=0x5 { export  5:1; }
+udf_result_s: "UDF06" is op4=0x6 { export  6:1; }
+udf_result_s: "UDF07" is op4=0x7 { export  7:1; }
+udf_result_s: "UDF08" is op4=0x8 { export  8:1; }
+udf_result_s: "UDF09" is op4=0x9 { export  9:1; }
+udf_result_s: "UDF10" is op4=0xa { export 10:1; }
+udf_result_s: "UDF11" is op4=0xb { export 11:1; }
+udf_result_s: "UDF12" is op4=0xc { export 12:1; }
+udf_result_s: "UDF13" is op4=0xd { export 13:1; }
+udf_result_s: "UDF14" is op4=0xe { export 14:1; }
+udf_result_s: "UDF15" is op4=0xf { export 15:1; }
+
+udf_result_u: "UDFU00" is op4=0x0 { export  0:1; }
+udf_result_u: "UDFU02" is op4=0x2 { export  2:1; }
+udf_result_u: "UDFU03" is op4=0x3 { export  3:1; }
+udf_result_u: "UDFU04" is op4=0x4 { export  4:1; }
+udf_result_u: "UDFU05" is op4=0x5 { export  5:1; }
+udf_result_u: "UDFU06" is op4=0x6 { export  6:1; }
+udf_result_u: "UDFU07" is op4=0x7 { export  7:1; }
+udf_result_u: "UDFU08" is op4=0x8 { export  8:1; }
+udf_result_u: "UDFU09" is op4=0x9 { export  9:1; }
+udf_result_u: "UDFU10" is op4=0xa { export 10:1; }
+udf_result_u: "UDFU11" is op4=0xb { export 11:1; }
+udf_result_u: "UDFU12" is op4=0xc { export 12:1; }
+udf_result_u: "UDFU13" is op4=0xd { export 13:1; }
+udf_result_u: "UDFU14" is op4=0xe { export 14:1; }
+udf_result_u: "UDFU15" is op4=0xf { export 15:1; }
+
+udf_effect_s: "UDF20" is op4=0x0 { export 20:1; }
+udf_effect_s: "UDF21" is op4=0x1 { export 21:1; }
+udf_effect_s: "UDF22" is op4=0x2 { export 22:1; }
+udf_effect_s: "UDF23" is op4=0x3 { export 23:1; }
+udf_effect_s: "UDF24" is op4=0x4 { export 24:1; }
+udf_effect_s: "UDF25" is op4=0x5 { export 25:1; }
+udf_effect_s: "UDF26" is op4=0x6 { export 26:1; }
+udf_effect_s: "UDF27" is op4=0x7 { export 27:1; }
+udf_effect_s: "UDF28" is op4=0x8 { export 28:1; }
+udf_effect_s: "UDF29" is op4=0x9 { export 29:1; }
+udf_effect_s: "UDF30" is op4=0xa { export 30:1; }
+udf_effect_s: "UDF31" is op4=0xb { export 31:1; }
+udf_effect_s: "UDF32" is op4=0xc { export 32:1; }
+udf_effect_s: "UDF33" is op4=0xd { export 33:1; }
+udf_effect_s: "UDF34" is op4=0xe { export 34:1; }
+udf_effect_s: "UDF35" is op4=0xf { export 35:1; }
+
+udf_effect_u: "UDFU20" is op4=0x0 { export 20:1; }
+udf_effect_u: "UDFU21" is op4=0x1 { export 21:1; }
+udf_effect_u: "UDFU22" is op4=0x2 { export 22:1; }
+udf_effect_u: "UDFU23" is op4=0x3 { export 23:1; }
+udf_effect_u: "UDFU24" is op4=0x4 { export 24:1; }
+udf_effect_u: "UDFU25" is op4=0x5 { export 25:1; }
+udf_effect_u: "UDFU26" is op4=0x6 { export 26:1; }
+udf_effect_u: "UDFU27" is op4=0x7 { export 27:1; }
+udf_effect_u: "UDFU28" is op4=0x8 { export 28:1; }
+udf_effect_u: "UDFU29" is op4=0x9 { export 29:1; }
+udf_effect_u: "UDFU30" is op4=0xa { export 30:1; }
+udf_effect_u: "UDFU31" is op4=0xb { export 31:1; }
+udf_effect_u: "UDFU32" is op4=0xc { export 32:1; }
+udf_effect_u: "UDFU33" is op4=0xd { export 33:1; }
+udf_effect_u: "UDFU34" is op4=0xe { export 34:1; }
+udf_effect_u: "UDFU35" is op4=0xf { export 35:1; }
+
+:^udf_result_reg Dm1, Dn0 is op8=0xf6; udf_result_reg & Dm1 & Dn0 {
+	Dn0 = mn_udf_result(udf_result_reg, Dm1, Dn0);
+}
+:^udf_effect_reg Dm1, Dn0 is op8=0xf5; udf_effect_reg & Dm1 & Dn0 {
+	mn_udf_effect(udf_effect_reg, Dm1, Dn0);
+}
+
+:^udf_result_s SIMM8, Dn0 is op8=0xf9; udf_result_s & op2m=0 & Dn0; SIMM8 {
+	Dn0 = mn_udf_result(udf_result_s, SIMM8, Dn0);
+}
+:^udf_result_s SIMM16, Dn0 is op8=0xfb; udf_result_s & op2m=0 & Dn0; SIMM16 {
+	Dn0 = mn_udf_result(udf_result_s, SIMM16, Dn0);
+}
+:^udf_result_s IMM32, Dn0 is op8=0xfd; udf_result_s & op2m=0 & Dn0; IMM32 {
+	Dn0 = mn_udf_result(udf_result_s, IMM32, Dn0);
+}
+:^udf_result_u IMM8, Dn0 is op8=0xf9; udf_result_u & op2m=1 & Dn0; IMM8 {
+	Dn0 = mn_udf_result(udf_result_u, IMM8, Dn0);
+}
+:^udf_result_u IMM16, Dn0 is op8=0xfb; udf_result_u & op2m=1 & Dn0; IMM16 {
+	Dn0 = mn_udf_result(udf_result_u, IMM16, Dn0);
+}
+:^udf_result_u IMM32, Dn0 is op8=0xfd; udf_result_u & op2m=1 & Dn0; IMM32 {
+	Dn0 = mn_udf_result(udf_result_u, IMM32, Dn0);
+}
+
+:^udf_effect_s SIMM8, Dn0 is op8=0xf9; udf_effect_s & op2m=2 & Dn0; SIMM8 {
+	mn_udf_effect(udf_effect_s, SIMM8, Dn0);
+}
+:^udf_effect_s SIMM16, Dn0 is op8=0xfb; udf_effect_s & op2m=2 & Dn0; SIMM16 {
+	mn_udf_effect(udf_effect_s, SIMM16, Dn0);
+}
+:^udf_effect_s IMM32, Dn0 is op8=0xfd; udf_effect_s & op2m=2 & Dn0; IMM32 {
+	mn_udf_effect(udf_effect_s, IMM32, Dn0);
+}
+:^udf_effect_u IMM8, Dn0 is op8=0xf9; udf_effect_u & op2m=3 & Dn0; IMM8 {
+	mn_udf_effect(udf_effect_u, IMM8, Dn0);
+}
+:^udf_effect_u IMM16, Dn0 is op8=0xfb; udf_effect_u & op2m=3 & Dn0; IMM16 {
+	mn_udf_effect(udf_effect_u, IMM16, Dn0);
+}
+:^udf_effect_u IMM32, Dn0 is op8=0xfd; udf_effect_u & op2m=3 & Dn0; IMM32 {
+	mn_udf_effect(udf_effect_u, IMM32, Dn0);
+}
+@endif

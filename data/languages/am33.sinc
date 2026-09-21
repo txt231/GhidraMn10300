@@ -8,24 +8,273 @@ define register offset=0x110 size=4 [ XR0 XR1 XR2 XR3 ];
 define register offset=0x130 size=4 [ RI ];
 define register offset=0x150 size=4 [ R0 R1 R2 R3 R4 R5 R6 R7 ];
 
-define register offset=0x200 size=4 [ 
-	fs0 fs1 fs2 fs3 
-	fs4 fs5 fs6 fs7
-	fs8 fs9 fs10 fs11
-	fs12 fs13 fs14 fs15
-	
-	fs16 fs17 fs18 fs19
-	fs20 fs21 fs22 fs23
-	fs24 fs25 fs26 fs27
-	fs28 fs29 fs30 fs31
-];
+define pcodeop mn_mcst9;
+define pcodeop mn_mcst48;
+define pcodeop mn_getchx;
+define pcodeop mn_getclx;
+
+define token liw_opcode (8)
+	liw_first = (0, 3)
+	liw_second = (4, 7)
+;
+define token liw_left (8)
+	liw_rm1 = (4, 7)
+	liw_simm1 = (4, 7) signed dec
+	liw_rn1 = (0, 3)
+;
+define token liw_right (8)
+	liw_rm2 = (4, 7)
+	liw_simm2 = (4, 7) signed dec
+	liw_imm2 = (4, 7) dec
+	liw_rn2 = (0, 3)
+;
+define token liw_loop_regs (8)
+	liw_loop_dest = (4, 7)
+	liw_loop_base = (0, 3)
+;
+define token liw_loop_control (8)
+	liw_loop_step = (4, 7) signed dec
+	liw_loop_cond = (0, 3)
+;
 
 attach variables [ Rn0 Rn1 Rn2  Rm0 Rm1 Rm2  Rd0 Rd1 Rd2 ] [ R0 R1 R2 R3 R4 R5 R6 R7 A0 A1 A2 A3 D0 D1 D2 D3];
-attach variables [ XRn0 XRn2  XRm0 XRm2              ]     [ SP XR1 XR2 XR3  XR0 XR1 XR2 XR3  XR0 XR1 XR2 XR3  XR0 XR1 XR2 XR3 ]; # HACK FOR BITSIZE
+# The encoding aliases selector zero to SP in the n0 position and XR0 in the
+# other positions; the repeated attachment lists express that hardware alias.
+attach variables [ XRn0 XRn2  XRm0 XRm2              ]     [ SP XR1 XR2 XR3  XR0 XR1 XR2 XR3  XR0 XR1 XR2 XR3  XR0 XR1 XR2 XR3 ];
+attach variables [ liw_rm1 liw_rn1 liw_rm2 liw_rn2 ] [ R0 R1 R2 R3 R4 R5 R6 R7 A0 A1 A2 A3 D0 D1 D2 D3 ];
+attach variables [ liw_loop_dest liw_loop_base ] [ R0 R1 R2 R3 R4 R5 R6 R7 A0 A1 A2 A3 D0 D1 D2 D3 ];
 
+# MN103E Instruction Manual (Pub. No. 13350-020E), pp. 141-167.
+macro am33_mac_signed(lhs, rhs) {
+	local accumulator:8 = zext(MCRH);
+	accumulator = (accumulator << 32) | zext(MCRL);
+	local product:8 = sext(lhs) * sext(rhs);
+	MCVF = MCVF | zext(scarry(accumulator, product));
+	accumulator = accumulator + product;
+	MCRL = accumulator:4;
+	MCRH = accumulator(4);
+}
 
-attach variables [ FLn0 FLn2  FLm0 FLm2  FLd0 FLd2 ] [ fs0  fs1  fs2  fs3  fs4  fs5  fs6  fs7  fs8  fs9  fs10 fs11 fs12 fs13 fs14 fs15 ];
-attach variables [ FUn0 FUn2  FUm0 FUm2  FUd0 FUd2 ] [ fs16 fs17 fs18 fs19 fs20 fs21 fs22 fs23 fs24 fs25 fs26 fs27 fs28 fs29 fs30 fs31 ];
+macro am33_mac_unsigned(lhs, rhs) {
+	local accumulator:8 = zext(MCRH);
+	accumulator = (accumulator << 32) | zext(MCRL);
+	local product:8 = zext(lhs) * zext(rhs);
+	MCVF = MCVF | zext(carry(accumulator, product));
+	accumulator = accumulator + product;
+	MCRL = accumulator:4;
+	MCRH = accumulator(4);
+}
+
+macro am33_macb_signed(lhs, rhs) {
+	local product:4 = sext(lhs:1) * sext(rhs:1);
+	MCVF = MCVF | zext(scarry(MCRL, product));
+	MCRL = MCRL + product;
+}
+
+macro am33_macb_unsigned(lhs, rhs) {
+	local product:4 = zext(lhs:1) * zext(rhs:1);
+	MCVF = MCVF | zext(carry(MCRL, product));
+	MCRL = MCRL + product;
+}
+
+macro am33_mach_signed(lhs, rhs) {
+	local left:8 = sext(lhs:2);
+	local right:8 = sext(rhs:2);
+	local accumulator:8 = zext(MCRH);
+	accumulator = (accumulator << 32) | zext(MCRL);
+	local product:8 = left * right;
+	MCVF = MCVF | zext(scarry(accumulator, product));
+	accumulator = accumulator + product;
+	MCRL = accumulator:4;
+	MCRH = accumulator(4);
+}
+
+macro am33_mach_unsigned(lhs, rhs) {
+	local left:8 = zext(lhs:2);
+	local right:8 = zext(rhs:2);
+	local accumulator:8 = zext(MCRH);
+	accumulator = (accumulator << 32) | zext(MCRL);
+	local product:8 = left * right;
+	MCVF = MCVF | zext(carry(accumulator, product));
+	accumulator = accumulator + product;
+	MCRL = accumulator:4;
+	MCRH = accumulator(4);
+}
+
+macro am33_dmach_signed(lhs, rhs) {
+	local lhs_high:4 = lhs >> 16;
+	local rhs_high:4 = rhs >> 16;
+	local high_product:4 = sext(lhs_high:2) * sext(rhs_high:2);
+	local low_product:4 = sext(lhs:2) * sext(rhs:2);
+	local partial:4 = MCRL + high_product;
+	MCVF = MCVF | zext(scarry(MCRL, high_product));
+	MCVF = MCVF | zext(scarry(partial, low_product));
+	MCRL = partial + low_product;
+}
+
+macro am33_dmach_unsigned(lhs, rhs) {
+	local lhs_high:4 = lhs >> 16;
+	local rhs_high:4 = rhs >> 16;
+	local high_product:4 = zext(lhs_high:2) * zext(rhs_high:2);
+	local low_product:4 = zext(lhs:2) * zext(rhs:2);
+	local partial:4 = MCRL + high_product;
+	MCVF = MCVF | zext(carry(MCRL, high_product));
+	MCVF = MCVF | zext(carry(partial, low_product));
+	MCRL = partial + low_product;
+}
+
+macro am33_mcste(selector, destination) {
+	local accumulator:8 = zext(MCRH);
+	accumulator = (accumulator << 32) | zext(MCRL);
+	$(VF) = MCVF != 0;
+	$(CF) = 0;
+	if (selector == 0x20) goto <mcste32>;
+	if (selector == 0x10) goto <mcste16>;
+	if (selector == 0x08) goto <mcste8>;
+	if (selector == 0x09) goto <mcste9>;
+	if (selector == 0x30) goto <mcste48>;
+	goto <mcste_done>;
+<mcste32>
+	if (accumulator s> 0x000000007fffffff) goto <mcste32_max>;
+	if (accumulator s< 0xffffffff80000000) goto <mcste32_min>;
+	destination = MCRL;
+	goto <mcste_done>;
+<mcste32_max>
+	destination = 0x7fffffff;
+	goto <mcste_done>;
+<mcste32_min>
+	destination = 0x80000000;
+	goto <mcste_done>;
+<mcste16>
+	if (accumulator s> 0x0000000000007fff) goto <mcste16_max>;
+	if (accumulator s< 0xffffffffffff8000) goto <mcste16_min>;
+	destination = MCRL;
+	goto <mcste_done>;
+<mcste16_max>
+	destination = 0x00007fff;
+	goto <mcste_done>;
+<mcste16_min>
+	destination = 0xffff8000;
+	goto <mcste_done>;
+<mcste8>
+	if (accumulator s> 0x000000000000007f) goto <mcste8_max>;
+	if (accumulator s< 0xffffffffffffff80) goto <mcste8_min>;
+	destination = MCRL;
+	goto <mcste_done>;
+<mcste8_max>
+	destination = 0x0000007f;
+	goto <mcste_done>;
+<mcste8_min>
+	destination = 0xffffff80;
+	goto <mcste_done>;
+<mcste9>
+	if (accumulator s> 0x00000000000000ff) goto <mcste9_max>;
+	if (accumulator s< 0) goto <mcste9_min>;
+	destination = MCRL;
+	goto <mcste_done>;
+<mcste9_max>
+	destination = 0x000000ff;
+	goto <mcste_done>;
+<mcste9_min>
+	destination = 0;
+	goto <mcste_done>;
+<mcste48>
+	if (accumulator s> 0x00007fffffffffff) goto <mcste48_max>;
+	if (accumulator s< 0xffff800000000000) goto <mcste48_min>;
+	local shifted:8 = accumulator >> 16;
+	destination = shifted:4;
+	goto <mcste_done>;
+<mcste48_max>
+	destination = 0x7fffffff;
+	goto <mcste_done>;
+<mcste48_min>
+	destination = 0x80000000;
+<mcste_done>
+}
+
+macro am33_liw_first(operation, source, destination) {
+	if (operation == 0) goto <liw_first_add>;
+	if (operation == 1) goto <liw_first_cmp>;
+	if (operation == 2) goto <liw_first_sub>;
+	if (operation == 3) goto <liw_first_mov>;
+	if (operation == 8) goto <liw_first_and>;
+	if (operation == 9) goto <liw_first_dmach>;
+	if (operation == 10) goto <liw_first_xor>;
+	if (operation == 11) goto <liw_first_swhw>;
+	if (operation == 12) goto <liw_first_or>;
+	if (operation == 13) goto <liw_first_sat16>;
+	goto <liw_first_done>;
+<liw_first_add>
+	destination = destination + source;
+	goto <liw_first_done>;
+<liw_first_cmp>
+	update_sub_flags(destination, source);
+	goto <liw_first_done>;
+<liw_first_sub>
+	destination = destination - source;
+	goto <liw_first_done>;
+<liw_first_mov>
+	destination = source;
+	goto <liw_first_done>;
+<liw_first_and>
+	destination = destination & source;
+	goto <liw_first_done>;
+<liw_first_dmach>
+	am33_dmach_signed(source, destination);
+	goto <liw_first_done>;
+<liw_first_xor>
+	destination = destination ^ source;
+	goto <liw_first_done>;
+<liw_first_swhw>
+	destination = (source << 16) | (source >> 16);
+	goto <liw_first_done>;
+<liw_first_or>
+	destination = destination | source;
+	goto <liw_first_done>;
+<liw_first_sat16>
+	destination = source;
+	if (source s> 0x00007fff) goto <liw_first_sat16_max>;
+	if (source s< 0xffff8000) goto <liw_first_sat16_min>;
+	goto <liw_first_done>;
+<liw_first_sat16_max>
+	destination = 0x00007fff;
+	goto <liw_first_done>;
+<liw_first_sat16_min>
+	destination = 0xffff8000;
+<liw_first_done>
+}
+
+macro am33_liw_second(operation, source, destination) {
+	if (operation == 0) goto <liw_second_add>;
+	if (operation == 2) goto <liw_second_sub>;
+	if (operation == 4) goto <liw_second_cmp>;
+	if (operation == 6) goto <liw_second_mov>;
+	if (operation == 8) goto <liw_second_asr>;
+	if (operation == 10) goto <liw_second_lsr>;
+	if (operation == 12) goto <liw_second_asl>;
+	goto <liw_second_done>;
+<liw_second_add>
+	destination = destination + source;
+	goto <liw_second_done>;
+<liw_second_sub>
+	destination = destination - source;
+	goto <liw_second_done>;
+<liw_second_cmp>
+	update_sub_flags(destination, source);
+	goto <liw_second_done>;
+<liw_second_mov>
+	destination = source;
+	goto <liw_second_done>;
+<liw_second_asr>
+	destination = destination s>> (source & 0x1f);
+	goto <liw_second_done>;
+<liw_second_lsr>
+	destination = destination >> (source & 0x1f);
+	goto <liw_second_done>;
+<liw_second_asl>
+	destination = destination << (source & 0x1f);
+<liw_second_done>
+}
 
 :MOV "USP", An0		is op8=0xf0; op4=0x2 & op2m=0 & An0 	{ An0 = USP; }
 :MOV "SSP", An0		is op8=0xf0; op4=0x2 & op2m=1 & An0 	{ An0 = SSP; }
@@ -43,6 +292,13 @@ attach variables [ FUn0 FUn2  FUm0 FUm2  FUd0 FUd2 ] [ fs16 fs17 fs18 fs19 fs20 
 :MOV Dm2, Rn0		is op8=0xf5; op2i=1 & Dm2 & Rn0 		{ Rn0 = Dm2; }
 :MOV Rm1, An0		is op8=0xf5; op2i=2 & Rm1 & An0 		{ An0 = Rm1; }
 :MOV Rm1, Dn0		is op8=0xf5; op2i=3 & Rm1 & Dn0 		{ Dn0 = Rm1; }
+
+# These DSP/accumulator operations are named by the MN103E peripheral manual,
+# but exact transformations require the separate MN103E instruction manual.
+:MCST9 Dn0		is op8=0xf6; op4=0x3 & Dn0	{ mn_mcst9(Dn0); }
+:MCST48 Dn0		is op8=0xf6; op4=0x6 & Dn0	{ mn_mcst48(Dn0); }
+:GETCHX Dn0		is op8=0xf6; op4=0xc & Dn0	{ Dn0 = mn_getchx(); }
+:GETCLX Dn0		is op8=0xf6; op4=0xd & Dn0	{ Dn0 = mn_getclx(); }
 
 
 :MOV Rm2, Rn0		is op8=0xf9; op8=0x08; Rm2 & Rn0 		{ Rn0 = Rm2; }
@@ -65,7 +321,7 @@ attach variables [ FUn0 FUn2  FUm0 FUm2  FUd0 FUd2 ] [ fs16 fs17 fs18 fs19 fs20 
 :MOV (SIMM8, Rm0), Rn2	is op8=0xfb; op8=0x0a; Rn2 & Rm0; SIMM8 		{ local addr:4 = sext(SIMM8) + Rm0; Rn2 = *addr; }
 :MOV (SIMM24, Rm0), Rn2	is op8=0xfd; op8=0x0a; Rn2 & Rm0; SIMM24 		{ local addr:4 = sext(SIMM24) + Rm0; Rn2 = *addr; }
 
-:MOV (Rn2, Rm0), Rd2	is op8=0xfb; op8=0x8e; Rn2 & Rm0; Rd2 & op4l=0  {  mn_todo(); } # wtf
+:MOV (Rn2, Rm0), Rd2	is op8=0xfb; op8=0x8e; Rn2 & Rm0; Rd2 & op4l=0  { Rd2 = *:4 (Rn2 + Rm0); }
 
 :MOV Rm2, (SIMM8, Rn0)		is op8=0xfb; op8=0x1a; Rm2 & Rn0; SIMM8 		{  local addr:4 = Rn0 + sext(SIMM8); *addr = Rm2; }
 :MOV Rm2, (SIMM24, Rn0)		is op8=0xfd; op8=0x1a; Rm2 & Rn0; SIMM24 		{  local addr:4 = Rn0 + sext(SIMM24); *addr = Rm2; }
@@ -73,29 +329,26 @@ attach variables [ FUn0 FUn2  FUm0 FUm2  FUd0 FUd2 ] [ fs16 fs17 fs18 fs19 fs20 
 :MOV (SIMM24, "SP"), Rn2	is op8=0xfd; op8=0x8a; Rn2 & op4l=0; SIMM24 	{  local addr:4 = SP + sext(SIMM24); Rn2 = *addr; }
 :MOV Rm2, (SIMM8, "SP")		is op8=0xfb; op8=0x9a; Rm2 & op4l=0; SIMM8 		{  local addr:4 = SP + sext(SIMM8); *addr = Rm2; }
 :MOV Rm2, (SIMM24, "SP")	is op8=0xfd; op8=0x9a; Rm2 & op4l=0; SIMM24 	{  local addr:4 = SP + sext(SIMM24); *addr = Rm2; }
-:MOV Rd2, (Rm2, Rn0)		is op8=0xfb; op8=0x9e; Rm2 & Rn0; Rd2 & op4l=0 	{  mn_todo(); } # wtf
+:MOV Rd2, (Rm2, Rn0)		is op8=0xfb; op8=0x9e; Rm2 & Rn0; Rd2 & op4l=0 	{ *:4 (Rm2 + Rn0) = Rd2; }
 
-:MOV (Rm0+, SIMM8), Rn2		is op8=0xfb; op8=0x6a; Rn2 & Rm0; SIMM8 		{  mn_todo(); }
-:MOV Rm2, (Rn0+, SIMM8)		is op8=0xfb; op8=0x7a; Rm2 & Rn0; SIMM8 		{  mn_todo(); }
-:MOV (Rm0+, SIMM24), Rn2	is op8=0xfd; op8=0x6a; Rn2 & Rm0; SIMM24 		{  mn_todo(); }
-:MOV Rm2, (Rn0+, SIMM24)	is op8=0xfd; op8=0x7a; Rm2 & Rn0; SIMM24 		{  mn_todo(); }
-:MOV (Rm0+, IMM32), Rn2	is op8=0xfe; op8=0x6a; Rn2 & Rm0; IMM32 		{  mn_todo(); }
-:MOV Rn2, (Rm0+, IMM32)	is op8=0xfe; op8=0x7a; Rn2 & Rm0; IMM32 		{  mn_todo(); }
+:MOV (Rm0+, SIMM8), Rn2		is op8=0xfb; op8=0x6a; Rn2 & Rm0; SIMM8 		{ Rn2 = *:4 Rm0; Rm0 = Rm0 + sext(SIMM8); }
+:MOV Rm2, (Rn0+, SIMM8)		is op8=0xfb; op8=0x7a; Rm2 & Rn0; SIMM8 		{ *:4 Rn0 = Rm2; Rn0 = Rn0 + sext(SIMM8); }
+:MOV (Rm0+, SIMM24), Rn2	is op8=0xfd; op8=0x6a; Rn2 & Rm0; SIMM24 		{ Rn2 = *:4 Rm0; Rm0 = Rm0 + sext(SIMM24); }
+:MOV Rm2, (Rn0+, SIMM24)	is op8=0xfd; op8=0x7a; Rm2 & Rn0; SIMM24 		{ *:4 Rn0 = Rm2; Rn0 = Rn0 + sext(SIMM24); }
+:MOV (Rm0+, IMM32), Rn2	is op8=0xfe; op8=0x6a; Rn2 & Rm0; IMM32 		{ Rn2 = *:4 Rm0; Rm0 = Rm0 + IMM32; }
+:MOV Rn2, (Rm0+, IMM32)	is op8=0xfe; op8=0x7a; Rn2 & Rm0; IMM32 		{ *:4 Rm0 = Rn2; Rm0 = Rm0 + IMM32; }
 
-#:MOV (D8, Am0), "SP"	is op8=0xf8; op4=0xf & op2m=0 & Am0; D8 		{  mn_todo(); }
-#:MOV "SP", (D8, An0)	is op8=0xfe; op4=0xf & op2m=1 & An0; D8 		{  mn_todo(); }
+:MOV SIMM8, Rn0 		is op8=0xfb; op8=0x08; Rn2 & Rn0 & op4=op4l; SIMM8  	{ Rn0 = sext(SIMM8); }
+:MOV SIMM24, Rn0 		is op8=0xfd; op8=0x08; Rn2 & Rn0 & op4=op4l; SIMM24  	{ Rn0 = sext(SIMM24); }
+:MOV SIMM32, Rn0 		is op8=0xfe; op8=0x08; Rn2 & Rn0 & op4=op4l; SIMM32  	{ Rn0 = SIMM32; }
+:MOV SIMM8, XRn0 		is op8=0xfb; op8=0xf8; XRn2 & XRn0 & op4=op4l; SIMM8  	{ XRn0 = sext(SIMM8); }
+:MOV SIMM24, XRn0 		is op8=0xfd; op8=0xf8; XRn2 & XRn0 & op4=op4l; SIMM24  	{ XRn0 = sext(SIMM24); }
+:MOV SIMM32, XRn0 		is op8=0xfe; op8=0xf8; XRn2 & XRn0 & op4=op4l; SIMM32  	{ XRn0 = SIMM32; }
 
-:MOV SIMM8, Rn0 		is op8=0xfb; op8=0x08; Rn2 & Rn0 & op4=op4l; SIMM8  	{ Rn0 = sext(SIMM8); } # is this signed?
-:MOV SIMM24, Rn0 		is op8=0xfd; op8=0x08; Rn2 & Rn0 & op4=op4l; SIMM24  	{ Rn0 = sext(SIMM24); } # is this signed?
-:MOV SIMM32, Rn0 		is op8=0xfe; op8=0x08; Rn2 & Rn0 & op4=op4l; SIMM32  	{ Rn0 = SIMM32; } # is this signed?
-:MOV SIMM8, XRn0 		is op8=0xfb; op8=0xf8; XRn2 & XRn0 & op4=op4l; SIMM8  	{ XRn0 = sext(SIMM8); } # is this signed?
-:MOV SIMM24, XRn0 		is op8=0xfd; op8=0xf8; XRn2 & XRn0 & op4=op4l; SIMM24  	{ XRn0 = sext(SIMM24); } # is this signed?
-:MOV SIMM32, XRn0 		is op8=0xfe; op8=0xf8; XRn2 & XRn0 & op4=op4l; SIMM32  	{ XRn0 = SIMM32; } # is this signed?
-
-:MOV (IMM32), Rn2 		is op8=0xfe; op8=0x0e; Rn2 & op4l=0; IMM32  	{ Rn2 = *IMM32; } # TODO: add imm32 mem. abs32
-:MOV Rm2, (IMM32) 		is op8=0xfe; op8=0x1e; Rm2 & op4l=0; IMM32  	{ *IMM32 = Rm2; } # TODO: add imm32 mem. abs32
+:MOV (IMM32), Rn2 		is op8=0xfe; op8=0x0e; Rn2 & op4l=0; IMM32  	{ Rn2 = *:4 IMM32; }
+:MOV Rm2, (IMM32) 		is op8=0xfe; op8=0x1e; Rm2 & op4l=0; IMM32  	{ *:4 IMM32 = Rm2; }
 :MOV (IMM32, Rm0), Rn2 	is op8=0xfe; op8=0x0a; Rn2 & Rm0; IMM32  		{ local addr:4 = Rm0 + IMM32; Rn2 = *addr; } 
-:MOV Rm2, (IMM32, Rn0) 	is op8=0xfe; op8=0x1a; Rm2 & Rn0; IMM32  		{ local addr:4 = Rm2 + IMM32; *addr = Rm2; } 
+:MOV Rm2, (IMM32, Rn0) 	is op8=0xfe; op8=0x1a; Rm2 & Rn0; IMM32  		{ local addr:4 = Rn0 + IMM32; *addr = Rm2; }
 :MOV (IMM32, "SP"), Rn2 is op8=0xfe; op8=0x8a; Rn2 & op4l=0; IMM32  	{ local addr:4 = SP + IMM32; Rn2 = *addr; }
 :MOV Rm2, (IMM32, "SP") is op8=0xfe; op8=0x9a; Rm2 & op4l=0; IMM32  	{ local addr:4 = SP + IMM32; *addr = Rm2; }
 
@@ -105,7 +358,7 @@ attach variables [ FUn0 FUn2  FUm0 FUm2  FUd0 FUd2 ] [ fs16 fs17 fs18 fs19 fs20 
 :MOVU IMM32, Rn0 		is op8=0xfe; op8=0x18; Rn2 & Rn0 & op4=op4l; IMM32  	{ Rn0 = IMM32; }
 
 
-# TODO: more mac and swap and movbu shit
+# Extended byte and half-word addressing forms.
 
 
 :MOVBU (Rm0), Rn2 			is op8=0xf9; op8=0x2a; Rm0 & Rn2  			{ Rn2 = zext(*:1 Rm0); }
@@ -124,22 +377,22 @@ attach variables [ FUn0 FUn2  FUm0 FUm2  FUd0 FUd2 ] [ fs16 fs17 fs18 fs19 fs20 
 :MOVBU (IMM24), Rn2 		is op8=0xfd; op8=0x2e; Rn2 & op4l=0; IMM24  	{ local addr:4 = sext(IMM24); Rn2 = zext(*:1 addr) ; }
 :MOVBU Rm2, (IMM8) 			is op8=0xfb; op8=0x3e; Rm2 & op4l=0; IMM8  		{ local addr:4 = sext(IMM8);  *:1 addr = Rm2:1; }
 :MOVBU Rm2, (IMM24) 		is op8=0xfd; op8=0x3e; Rm2 & op4l=0; IMM24  	{ local addr:4 = sext(IMM24); *:1 addr = Rm2:1; }
-:MOVBU ("RI", Rm0), Rn2 	is op8=0xfb; op8=0xae; Rn2 & Rm0; Rd2 & op4l=0  { mn_todo(); }
-:MOVBU Rd2, ("RI", Rn0) 	is op8=0xfb; op8=0xbe; Rd2 & Rn0; Rn2 & op4l=0  { mn_todo(); }
+:MOVBU ("RI", Rm0), Rn2 	is op8=0xfb; op8=0xae; Rn2 & Rm0; Rd2 & op4l=0  { Rn2 = zext(*:1 (RI + Rm0)); }
+:MOVBU Rd2, ("RI", Rn0) 	is op8=0xfb; op8=0xbe; Rd2 & Rn0; Rn2 & op4l=0  { *:1 (RI + Rn0) = Rd2:1; }
 
-:MOVBU (IMM32, Rm0), Rn2 	is op8=0xfe; op8=0x2a; Rn2 & Rm0; IMM32  		{ mn_todo(); }
-:MOVBU Rm2, (IMM32, Rn0) 	is op8=0xfe; op8=0x3a; Rm2 & Rn0; IMM32  		{ mn_todo(); }
-:MOVBU (IMM32, "SP"), Rn2 	is op8=0xfe; op8=0xaa; Rn2 & op4l=0; IMM32  	{ mn_todo(); }
-:MOVBU Rm2, (IMM32, "SP") 	is op8=0xfe; op8=0xba; Rm2 & op4l=0; IMM32  	{ mn_todo(); }
-:MOVBU (IMM32), Rn2 		is op8=0xfe; op8=0x2e; Rn2 & op4l=0; IMM32  	{ Rn2 = zext(*:2 IMM32); }
-:MOVBU Rm2, (IMM32) 		is op8=0xfe; op8=0x3e; Rm2 & op4l=0; IMM32  	{ *:2 IMM32 = Rm2:2; }
+:MOVBU (IMM32, Rm0), Rn2 	is op8=0xfe; op8=0x2a; Rn2 & Rm0; IMM32  		{ Rn2 = zext(*:1 (Rm0 + IMM32)); }
+:MOVBU Rm2, (IMM32, Rn0) 	is op8=0xfe; op8=0x3a; Rm2 & Rn0; IMM32  		{ *:1 (Rn0 + IMM32) = Rm2:1; }
+:MOVBU (IMM32, "SP"), Rn2 	is op8=0xfe; op8=0xaa; Rn2 & op4l=0; IMM32  	{ Rn2 = zext(*:1 (SP + IMM32)); }
+:MOVBU Rm2, (IMM32, "SP") 	is op8=0xfe; op8=0xba; Rm2 & op4l=0; IMM32  	{ *:1 (SP + IMM32) = Rm2:1; }
+:MOVBU (IMM32), Rn2 		is op8=0xfe; op8=0x2e; Rn2 & op4l=0; IMM32  	{ Rn2 = zext(*:1 IMM32); }
+:MOVBU Rm2, (IMM32) 		is op8=0xfe; op8=0x3e; Rm2 & op4l=0; IMM32  	{ *:1 IMM32 = Rm2:1; }
 
-# TODO: movhu
 :MOVHU (Rm0), Rn2 			is op8=0xf9; op8=0x4a; Rm0 & Rn2  			{ Rn2 = zext(*:2 Rm0); }
 :MOVHU Rm2, (Rn0) 			is op8=0xf9; op8=0x5a; Rm2 & Rn0  			{ *:2 Rn0 = Rm2:2; }
 :MOVHU ("SP"), Rn2 			is op8=0xf9; op8=0xca; Rn2 & op4l=0  		{ Rn2 = zext(*:2 SP); }
 :MOVHU Rm2, ("SP") 			is op8=0xf9; op8=0xda; Rm2 & op4l=0  		{ *:2 SP = Rm2:2; }
 :MOVHU Rm2, (Rn0+) 			is op8=0xf9; op8=0xfa; Rm2 & Rn0  			{ *:2 Rn0 = Rm2:2; Rn0 = Rn0 + 2; }
+:MOVHU (Rm0+), Rn2 			is op8=0xf9; op8=0xea; Rm0 & Rn2  			{ Rn2 = zext(*:2 Rm0); Rm0 = Rm0 + 2; }
 :MOVHU (D8, Rm0), Rn2 		is op8=0xfb; op8=0x4a; Rm0 & Rn2; D8  		{ Rn2 = zext(*:2 (Rm0 + sext(D8))); }
 :MOVHU (D24, Rm0), Rn2 		is op8=0xfd; op8=0x4a; Rm0 & Rn2; D24  		{ Rn2 = zext(*:2 (Rm0 + sext(D24))); }
 :MOVHU Rm2, (D8, Rn0) 		is op8=0xfb; op8=0x5a; Rm2 & Rn0; D8  		{ *:2 (Rn0 + sext(D8)) = Rm2:2; }
@@ -150,11 +403,34 @@ attach variables [ FUn0 FUn2  FUm0 FUm2  FUd0 FUd2 ] [ fs16 fs17 fs18 fs19 fs20 
 :MOVHU Rm2, (D24, "SP") 	is op8=0xfd; op8=0xda; Rm2 & op4l=0; D24  	{ *:2 (SP + sext(D24)) = Rm2:2; }
 :MOVHU (IMM8), Rn2 			is op8=0xfb; op8=0x4e; Rn2 & op4l=0; IMM8  	{ local addr:4 = sext(IMM8);  Rn2 = zext(*:2 addr) ; }
 :MOVHU (IMM24), Rn2 		is op8=0xfd; op8=0x4e; Rn2 & op4l=0; IMM24  { local addr:4 = sext(IMM24); Rn2 = zext(*:2 addr) ; }
-:MOVHU ("RI", Rm0), Rn2 	is op8=0xfb; op8=0xce; Rn2 & Rm0; Rd2 & op4l=0  { mn_todo(); }
-:MOVHU Rd2, ("RI", Rn0) 	is op8=0xfb; op8=0xde; Rd2 & Rn0; Rn2 & op4l=0  { mn_todo(); }
+:MOVHU ("RI", Rm0), Rn2 	is op8=0xfb; op8=0xce; Rn2 & Rm0; Rd2 & op4l=0  { Rn2 = zext(*:2 (RI + Rm0)); }
+:MOVHU Rd2, ("RI", Rn0) 	is op8=0xfb; op8=0xde; Rd2 & Rn0; Rn2 & op4l=0  { *:2 (RI + Rn0) = Rd2:2; }
 
-:MOVHU (IMM32), Rn2 		is op8=0xfe; op8=0x4e; Rn2 & op4l=0; IMM32  	{  Rn2 = zext(*:2 IMM32); } # TODO abs32
+:MOVHU (IMM32), Rn2 		is op8=0xfe; op8=0x4e; Rn2 & op4l=0; IMM32  	{ Rn2 = zext(*:2 IMM32); }
 :MOVHU Rm2, (IMM32) 		is op8=0xfe; op8=0x5e; Rm2 & op4l=0; IMM32  	{ *:2 IMM32 = Rm2:2; }
+:MOVHU Rm2, (IMM24) 		is op8=0xfd; op8=0x5e; Rm2 & op4l=0; IMM24  	{ local addr:4 = zext(IMM24); *:2 addr = Rm2:2; }
+:MOVHU (IMM32, Rm0), Rn2 	is op8=0xfe; op8=0x4a; Rn2 & Rm0; IMM32 	{ Rn2 = zext(*:2 (Rm0 + IMM32)); }
+:MOVHU Rm2, (IMM32, Rn0) 	is op8=0xfe; op8=0x5a; Rm2 & Rn0; IMM32 	{ *:2 (Rn0 + IMM32) = Rm2:2; }
+:MOVHU (IMM32, "SP"), Rn2 is op8=0xfe; op8=0xca; Rn2 & op4l=0; IMM32 	{ Rn2 = zext(*:2 (SP + IMM32)); }
+:MOVHU Rm2, (IMM32, "SP") is op8=0xfe; op8=0xda; Rm2 & op4l=0; IMM32 	{ *:2 (SP + IMM32) = Rm2:2; }
+:MOVHU (Rm0+, SIMM8), Rn2 is op8=0xfb; op8=0xea; Rn2 & Rm0; SIMM8 {
+	Rn2 = zext(*:2 Rm0); Rm0 = Rm0 + sext(SIMM8);
+}
+:MOVHU Rm2, (Rn0+, SIMM8) is op8=0xfb; op8=0xfa; Rm2 & Rn0; SIMM8 {
+	*:2 Rn0 = Rm2:2; Rn0 = Rn0 + sext(SIMM8);
+}
+:MOVHU (Rm0+, SIMM24), Rn2 is op8=0xfd; op8=0xea; Rn2 & Rm0; SIMM24 {
+	Rn2 = zext(*:2 Rm0); Rm0 = Rm0 + sext(SIMM24);
+}
+:MOVHU Rm2, (Rn0+, SIMM24) is op8=0xfd; op8=0xfa; Rm2 & Rn0; SIMM24 {
+	*:2 Rn0 = Rm2:2; Rn0 = Rn0 + sext(SIMM24);
+}
+:MOVHU (Rm0+, IMM32), Rn2 is op8=0xfe; op8=0xea; Rn2 & Rm0; IMM32 {
+	Rn2 = zext(*:2 Rm0); Rm0 = Rm0 + IMM32;
+}
+:MOVHU Rm2, (Rn0+, IMM32) is op8=0xfe; op8=0xfa; Rm2 & Rn0; IMM32 {
+	*:2 Rn0 = Rm2:2; Rn0 = Rn0 + IMM32;
+}
 
 
 :MOVM ("USP"), PopRegsBrace 	is op8=0xf8; op8=0xce; PopRegsBrace 	{ mult_addr = USP; build PopRegsBrace; USP = mult_addr; }
@@ -162,10 +438,10 @@ attach variables [ FUn0 FUn2  FUm0 FUm2  FUd0 FUd2 ] [ fs16 fs17 fs18 fs19 fs20 
 
 
 :EXT Rn0 		is op8=0xf9; op8=0x18; Rm2 & Rn0 & op4=op4l { MDR = Rn0 s>> 31; }
-:EXTB Rn0 		is op8=0xf9; op8=0x28; Rm2 & Rn0 & op4=op4l { Rn0 = sext(Rn0:1); }
-:EXTBU Rn0 		is op8=0xf9; op8=0x38; Rm2 & Rn0 & op4=op4l { Rn0 = zext(Rn0:1); }
-:EXTH Rn0 		is op8=0xf9; op8=0x48; Rm2 & Rn0 & op4=op4l { Rn0 = sext(Rn0:2); }
-:EXTHU Rn0 		is op8=0xf9; op8=0x58; Rm2 & Rn0 & op4=op4l { Rn0 = zext(Rn0:2); }
+:EXTB Rm2, Rn0 	is op8=0xf9; op8=0x28; Rm2 & Rn0 { Rn0 = sext(Rm2:1); }
+:EXTBU Rm2, Rn0 	is op8=0xf9; op8=0x38; Rm2 & Rn0 { Rn0 = zext(Rm2:1); }
+:EXTH Rm2, Rn0 	is op8=0xf9; op8=0x48; Rm2 & Rn0 { Rn0 = sext(Rm2:2); }
+:EXTHU Rm2, Rn0 	is op8=0xf9; op8=0x58; Rm2 & Rn0 { Rn0 = zext(Rm2:2); }
 
 :CLR Rn0 				is op8=0xf9; op8=0x68; Rn2 & Rn0 & op4=op4l  		{ Rn0 = 0; }
 
@@ -174,23 +450,27 @@ attach variables [ FUn0 FUn2  FUm0 FUm2  FUd0 FUd2 ] [ fs16 fs17 fs18 fs19 fs20 
 :ADD SIMM8, Rn0 		is op8=0xfb; op8=0x78; Rn2 & Rn0 & op4=op4l; SIMM8  	{ update_add(Rn0, sext(SIMM8)); }
 :ADD SIMM24, Rn0 		is op8=0xfd; op8=0x78; Rn2 & Rn0 & op4=op4l; SIMM24  	{ update_add(Rn0, sext(SIMM24)); }
 :ADD SIMM32, Rn0 		is op8=0xfe; op8=0x78; Rn2 & Rn0 & op4=op4l; SIMM32  	{ update_add(Rn0, SIMM32); }
-:ADDC Rm2, Rn0, Rd2 	is op8=0xfb; op8=0x8c; Rm2 & Rn0; Rd2 & op4l=0  		{ mn_todo(); }
-:ADDC Rm2, Rn0 			is op8=0xf9; op8=0x88; Rm2 & Rn0				  		{ mn_todo(); }
-:ADDC SIMM8, Rn0 		is op8=0xfb; op8=0x88; Rn2 & Rn0 & op4=op4l; SIMM8		{ mn_todo(); }
-:ADDC SIMM24, Rn0 		is op8=0xfd; op8=0x88; Rn2 & Rn0 & op4=op4l; SIMM24		{ mn_todo(); }
-:ADDC SIMM32, Rn0 		is op8=0xfe; op8=0x88; Rn2 & Rn0 & op4=op4l; SIMM32		{ mn_todo(); }
+:ADDC Rm2, Rn0, Rd2 	is op8=0xfb; op8=0x8c; Rm2 & Rn0; Rd2 & op4l=0 {
+	local result:4 = Rn0; update_addc(result, Rm2); Rd2 = result;
+}
+:ADDC Rm2, Rn0 			is op8=0xf9; op8=0x88; Rm2 & Rn0 { update_addc(Rn0, Rm2); }
+:ADDC SIMM8, Rn0 		is op8=0xfb; op8=0x88; Rn2 & Rn0 & op4=op4l; SIMM8 { local value:4 = sext(SIMM8); update_addc(Rn0, value); }
+:ADDC SIMM24, Rn0 		is op8=0xfd; op8=0x88; Rn2 & Rn0 & op4=op4l; SIMM24 { local value:4 = sext(SIMM24); update_addc(Rn0, value); }
+:ADDC SIMM32, Rn0 		is op8=0xfe; op8=0x88; Rn2 & Rn0 & op4=op4l; SIMM32 { update_addc(Rn0, SIMM32); }
 
 
-:SUB Rm2, Rn0, Rd2 		is op8=0xfb; op8=0x9c; Rm2 & Rn0; Rd2 & op4l=0  		{ local val:4 = Rm2; update_sub(val, Rn0); Rd2 = val; }
+:SUB Rm2, Rn0, Rd2 		is op8=0xfb; op8=0x9c; Rm2 & Rn0; Rd2 & op4l=0  		{ local val:4 = Rn0; update_sub(val, Rm2); Rd2 = val; }
 :SUB Rm2, Rn0 			is op8=0xf9; op8=0x98; Rm2 & Rn0  						{ update_sub(Rn0, Rm2); }
-:SUB SIMM8, Rn0 		is op8=0xfb; op8=0x98; Rn2 & Rn0 & op4=op4l; SIMM8  	{ update_add(Rn0, sext(SIMM8)); }
-:SUB SIMM24, Rn0 		is op8=0xfd; op8=0x98; Rn2 & Rn0 & op4=op4l; SIMM24  	{ update_add(Rn0, sext(SIMM24)); }
-:SUB SIMM32, Rn0 		is op8=0xfe; op8=0x98; Rn2 & Rn0 & op4=op4l; SIMM32  	{ update_add(Rn0, SIMM32); }
-:SUBC Rm2, Rn0, Rd2 	is op8=0xfa; op8=0x8c; Rm2 & Rn0; Rd2 & op4l=0  		{ mn_todo(); }
-:SUBC Rm2, Rn0 			is op8=0xf9; op8=0xa8; Rm2 & Rn0				  		{ mn_todo(); }
-:SUBC SIMM8, Rn0 		is op8=0xfb; op8=0xa8; Rn2 & Rn0 & op4=op4l; SIMM8		{ mn_todo(); }
-:SUBC SIMM24, Rn0 		is op8=0xfd; op8=0xa8; Rn2 & Rn0 & op4=op4l; SIMM24		{ mn_todo(); }
-:SUBC SIMM32, Rn0 		is op8=0xfe; op8=0xa8; Rn2 & Rn0 & op4=op4l; SIMM32		{ mn_todo(); }
+:SUB SIMM8, Rn0 		is op8=0xfb; op8=0x98; Rn2 & Rn0 & op4=op4l; SIMM8  	{ update_sub(Rn0, sext(SIMM8)); }
+:SUB SIMM24, Rn0 		is op8=0xfd; op8=0x98; Rn2 & Rn0 & op4=op4l; SIMM24  	{ update_sub(Rn0, sext(SIMM24)); }
+:SUB SIMM32, Rn0 		is op8=0xfe; op8=0x98; Rn2 & Rn0 & op4=op4l; SIMM32  	{ update_sub(Rn0, SIMM32); }
+:SUBC Rm2, Rn0, Rd2 	is op8=0xfb; op8=0xac; Rm2 & Rn0; Rd2 & op4l=0 {
+	local result:4 = Rn0; update_subc(result, Rm2); Rd2 = result;
+}
+:SUBC Rm2, Rn0 			is op8=0xf9; op8=0xa8; Rm2 & Rn0 { update_subc(Rn0, Rm2); }
+:SUBC SIMM8, Rn0 		is op8=0xfb; op8=0xa8; Rn2 & Rn0 & op4=op4l; SIMM8 { local value:4 = sext(SIMM8); update_subc(Rn0, value); }
+:SUBC SIMM24, Rn0 		is op8=0xfd; op8=0xa8; Rn2 & Rn0 & op4=op4l; SIMM24 { local value:4 = sext(SIMM24); update_subc(Rn0, value); }
+:SUBC SIMM32, Rn0 		is op8=0xfe; op8=0xa8; Rn2 & Rn0 & op4=op4l; SIMM32 { update_subc(Rn0, SIMM32); }
 
 
 :MUL Rm2, Rn0, Rd2, Rd0 is op8=0xfb; op8=0xad; Rm2 & Rn0; Rd2 & Rd0  			
@@ -270,7 +550,7 @@ attach variables [ FUn0 FUn2  FUm0 FUm2  FUd0 FUd2 ] [ fs16 fs17 fs18 fs19 fs20 
 :CMP SIMM32, Rn0 	is op8=0xfe; op8=0xd8; Rm2 & Rn0 & op4=op4l; SIMM32  	{ update_sub_flags(Rn0, SIMM32); }
 
 :AND Rm2, Rn0, Rd2		is op8=0xfb; op8=0x0d; Rm2 & Rn0; Rd2 & op4l=0  		{ Rd2 = Rm2 & Rn0; update_ZN_S32(Rd2); }
-:AND IMM32, "EPSW" 		is op8=0xfc; op8=0xfc; IMM32			  				{ EPSW = EPSW | IMM32; }
+:AND IMM32, "EPSW" 		is op8=0xfc; op8=0xfc; IMM32			  				{ EPSW = EPSW & IMM32; }
 :AND Rm2, Rn0 			is op8=0xf9; op8=0x09; Rm2 & Rn0  						{ Rn0 = Rn0 & Rm2; 		   update_ZN_S32(Rn0); }
 :AND IMM8, Rn0 			is op8=0xfb; op8=0x09; Rn2 & Rn0 & op4=op4l; IMM8  		{ Rn0 = Rn0 & zext(IMM8);  update_ZN_S32(Rn0); }
 :AND IMM24, Rn0 		is op8=0xfd; op8=0x09; Rn2 & Rn0 & op4=op4l; IMM24  	{ Rn0 = Rn0 & zext(IMM24); update_ZN_S32(Rn0); }
@@ -283,65 +563,335 @@ attach variables [ FUn0 FUn2  FUm0 FUm2  FUd0 FUd2 ] [ fs16 fs17 fs18 fs19 fs20 
 :OR IMM24, Rn0 			is op8=0xfd; op8=0x19; Rn2 & Rn0 & op4=op4l; IMM24  	{ Rn0 = Rn0 | zext(IMM24); update_ZN_S32(Rn0); }
 :OR IMM32, Rn0 			is op8=0xfe; op8=0x19; Rn2 & Rn0 & op4=op4l; IMM32  	{ Rn0 = Rn0 | zext(IMM32); update_ZN_S32(Rn0); }
 
-:XOR Rm2, Rn0, Rd2		is op8=0xfb; op8=0x2d; Rm2 & Rn0; Rd2 & op4l=0  		{ Rd2 = Rm2 ^ Rn0; update_ZN_S32(Rd2); } # Bit unsure
+:XOR Rm2, Rn0, Rd2		is op8=0xfb; op8=0x2d; Rm2 & Rn0; Rd2 & op4l=0  		{ Rd2 = Rm2 ^ Rn0; update_ZN_S32(Rd2); }
 :XOR Rm2, Rn0 			is op8=0xf9; op8=0x29; Rm2 & Rn0  						{ Rn0 = Rn0 ^ Rm2; 		   update_ZN_S32(Rn0); }
 :XOR IMM8, Rn0 			is op8=0xfb; op8=0x29; Rn2 & Rn0 & op4=op4l; IMM8  		{ Rn0 = Rn0 ^ zext(IMM8);  update_ZN_S32(Rn0); }
 :XOR IMM24, Rn0 		is op8=0xfd; op8=0x29; Rn2 & Rn0 & op4=op4l; IMM24  	{ Rn0 = Rn0 ^ zext(IMM24); update_ZN_S32(Rn0); }
 :XOR IMM32, Rn0 		is op8=0xfe; op8=0x29; Rn2 & Rn0 & op4=op4l; IMM32  	{ Rn0 = Rn0 ^ zext(IMM32); update_ZN_S32(Rn0); }
 
 
-:NOT Rn0 		is op8=0xf9; op8=0x39; Rn2 & Rn0 & op4=op4l  	{ mn_todo(); }
+:NOT Rn0 		is op8=0xf9; op8=0x39; Rn2 & Rn0 & op4=op4l  	{ Rn0 = ~Rn0; update_logic_flags(Rn0); }
 
-:BTST SIMM8, Rn0 		is op8=0xfb; op8=0xe9; Rn2 & Rn0 & op4=op4l; SIMM8  	{ mn_todo(); }
-:BTST SIMM24, Rn0 		is op8=0xfd; op8=0xe9; Rn2 & Rn0 & op4=op4l; SIMM24  	{ mn_todo(); }
-:BTST SIMM32, Rn0 		is op8=0xfe; op8=0xe9; Rn2 & Rn0 & op4=op4l; SIMM32  	{ mn_todo(); }
+:BTST SIMM8, Rn0 		is op8=0xfb; op8=0xe9; Rn2 & Rn0 & op4=op4l; SIMM8  	{ update_logic_flags(Rn0 & sext(SIMM8)); }
+:BTST SIMM24, Rn0 		is op8=0xfd; op8=0xe9; Rn2 & Rn0 & op4=op4l; SIMM24  	{ update_logic_flags(Rn0 & sext(SIMM24)); }
+:BTST SIMM32, Rn0 		is op8=0xfe; op8=0xe9; Rn2 & Rn0 & op4=op4l; SIMM32  	{ update_logic_flags(Rn0 & SIMM32); }
 
 
-:ASR Rm2, Rn0, Rd2		is op8=0xfb; op8=0x4d; Rm2 & Rn0; Rd2 & op4l=0  		{ mn_todo(); }
-:ASR Rm2, Rn0 			is op8=0xf9; op8=0x49; Rm2 & Rn0  						{ local mask:1 = (Rm2 & 0x1f) != 0;  $(CF) = ($(CF) & ~mask) | (Rm2:1 & mask);  Rn0 = sext(Rn0 s>> (Rm2 & 0x1f));  update_ZN_S32(Rn0);  }
-:ASR IMM8, Rn0 			is op8=0xfb; op8=0x49; Rn2 & Rn0 & op4=op4l; IMM8  		{ local mask:1 = (IMM8 & 0x1f) != 0; $(CF) = ($(CF) & ~mask) | (IMM8 & mask);   Rn0 = sext(Rn0 s>> (IMM8 & 0x1f));  update_ZN_S32(Rn0); }
-:ASR IMM24, Rn0 		is op8=0xfd; op8=0x49; Rn2 & Rn0 & op4=op4l; IMM24  	{ mn_todo(); } # who wants to shift a 32 bit valule by imm24?? is this the result of the "UDF" opcode? 
-:ASR IMM32, Rn0 		is op8=0xfe; op8=0x49; Rn2 & Rn0 & op4=op4l; IMM32  	{ mn_todo(); }
+:ASR Rm2, Rn0, Rd2		is op8=0xfb; op8=0x4d; Rm2 & Rn0; Rd2 & op4l=0  		{ update_asr(Rn0, Rm2, Rd2); }
+:ASR Rm2, Rn0 			is op8=0xf9; op8=0x49; Rm2 & Rn0  						{ update_asr(Rn0, Rm2, Rn0); }
+:ASR IMM8, Rn0 			is op8=0xfb; op8=0x49; Rn2 & Rn0 & op4=op4l; IMM8  		{ local amount:4 = zext(IMM8); update_asr(Rn0, amount, Rn0); }
+:ASR IMM24, Rn0 		is op8=0xfd; op8=0x49; Rn2 & Rn0 & op4=op4l; IMM24  	{ local amount:4 = zext(IMM24); update_asr(Rn0, amount, Rn0); }
+:ASR IMM32, Rn0 		is op8=0xfe; op8=0x49; Rn2 & Rn0 & op4=op4l; IMM32  	{ update_asr(Rn0, IMM32, Rn0); }
 
-:LSR Rm2, Rn0, Rd2		is op8=0xfb; op8=0x5d; Rm2 & Rn0; Rd2 & op4l=0  		{ $(CF) = Rn0:1 & 1; Rd2 = Rn0 >> Rm2; 		 	update_ZN_S32(Rd2); }
-:LSR Rm2, Rn0 			is op8=0xf9; op8=0x59; Rm2 & Rn0  						{ $(CF) = Rn0:1 & 1; Rn0 = Rn0 >> Rm2; 		 	update_ZN_S32(Rn0); } # TODO: flags
-:LSR IMM8, Rn0 			is op8=0xfb; op8=0x59; Rn2 & Rn0 & op4=op4l; IMM8  		{ $(CF) = Rn0:1 & 1; Rn0 = Rn0 >> zext(IMM8);  	update_ZN_S32(Rn0); } # TODO: flags
-:LSR IMM24, Rn0 		is op8=0xfd; op8=0x59; Rn2 & Rn0 & op4=op4l; IMM24  	{ $(CF) = Rn0:1 & 1; Rn0 = Rn0 >> zext(IMM24); 	update_ZN_S32(Rn0); } # TODO: flags
-:LSR IMM32, Rn0 		is op8=0xfe; op8=0x59; Rn2 & Rn0 & op4=op4l; IMM32  	{ $(CF) = Rn0:1 & 1; Rn0 = Rn0 >> IMM32; 		update_ZN_S32(Rn0); } # TODO: flags
+:LSR Rm2, Rn0, Rd2		is op8=0xfb; op8=0x5d; Rm2 & Rn0; Rd2 & op4l=0  		{ update_lsr(Rn0, Rm2, Rd2); }
+:LSR Rm2, Rn0 			is op8=0xf9; op8=0x59; Rm2 & Rn0  						{ update_lsr(Rn0, Rm2, Rn0); }
+:LSR IMM8, Rn0 			is op8=0xfb; op8=0x59; Rn2 & Rn0 & op4=op4l; IMM8  		{ local amount:4 = zext(IMM8); update_lsr(Rn0, amount, Rn0); }
+:LSR IMM24, Rn0 		is op8=0xfd; op8=0x59; Rn2 & Rn0 & op4=op4l; IMM24  	{ local amount:4 = zext(IMM24); update_lsr(Rn0, amount, Rn0); }
+:LSR IMM32, Rn0 		is op8=0xfe; op8=0x59; Rn2 & Rn0 & op4=op4l; IMM32  	{ update_lsr(Rn0, IMM32, Rn0); }
 
-:ASL Rm2, Rn0, Rd2		is op8=0xfb; op8=0x6d; Rm2 & Rn0; Rd2 & op4l=0  		{ Rd2 = Rn0 << (Rm2 & 0x1f); }
-:ASL Rm2, Rn0 			is op8=0xf9; op8=0x69; Rm2 & Rn0  						{ Rn0 = Rn0 << (Rm2 & 0x1f); }
-:ASL IMM8, Rn0 			is op8=0xfb; op8=0x69; Rn2 & Rn0 & op4=op4l; IMM8  		{ Rn0 = Rn0 << (IMM8 & 0x1f); }
-:ASL IMM24, Rn0 		is op8=0xfd; op8=0x69; Rn2 & Rn0 & op4=op4l; IMM24  	{ mn_todo(); }
-:ASL IMM32, Rn0 		is op8=0xfe; op8=0x69; Rn2 & Rn0 & op4=op4l; IMM32  	{ mn_todo(); }
+:ASL Rm2, Rn0, Rd2		is op8=0xfb; op8=0x6d; Rm2 & Rn0; Rd2 & op4l=0  		{ update_asl(Rn0, Rm2, Rd2); }
+:ASL Rm2, Rn0 			is op8=0xf9; op8=0x69; Rm2 & Rn0  						{ update_asl(Rn0, Rm2, Rn0); }
+:ASL IMM8, Rn0 			is op8=0xfb; op8=0x69; Rn2 & Rn0 & op4=op4l; IMM8  		{ local amount:4 = zext(IMM8); update_asl(Rn0, amount, Rn0); }
+:ASL IMM24, Rn0 		is op8=0xfd; op8=0x69; Rn2 & Rn0 & op4=op4l; IMM24  	{ local amount:4 = zext(IMM24); update_asl(Rn0, amount, Rn0); }
+:ASL IMM32, Rn0 		is op8=0xfe; op8=0x69; Rn2 & Rn0 & op4=op4l; IMM32  	{ update_asl(Rn0, IMM32, Rn0); }
 
 :ASL2 Rn0 				is op8=0xf9; op8=0x79; Rn2 & Rn0 & op4=op4l  		{ Rn0 = (Rn0 << 2); }
 
-:ROR Rn0 				is op8=0xf9; op8=0x89; Rn2 & Rn0 & op4=op4l  		{ mn_todo(); }
-:ROL Rn0 				is op8=0xf9; op8=0x99; Rn2 & Rn0 & op4=op4l  		{ mn_todo(); }
+:ROR Rn0 				is op8=0xf9; op8=0x89; Rn2 & Rn0 & op4=op4l {
+	local oldcf:4 = zext($(CF)); $(CF) = Rn0:1; Rn0 = (Rn0 >> 1) | (oldcf << 31); $(VF) = 0; update_ZN_S32(Rn0);
+}
+:ROL Rn0 				is op8=0xf9; op8=0x99; Rn2 & Rn0 & op4=op4l {
+	local oldcf:4 = zext($(CF)); local shifted:4 = Rn0 >> 31; $(CF) = shifted:1; Rn0 = (Rn0 << 1) | oldcf; $(VF) = 0; update_ZN_S32(Rn0);
+}
+
+# Extended-operation register forms.
+:MAC Rm2, Rn0 		is op8=0xf9; op8=0x0b; Rm2 & Rn0 { am33_mac_signed(Rm2, Rn0); }
+:MACU Rm2, Rn0 		is op8=0xf9; op8=0x1b; Rm2 & Rn0 { am33_mac_unsigned(Rm2, Rn0); }
+:MACB Rm2, Rn0 		is op8=0xf9; op8=0x2b; Rm2 & Rn0 { am33_macb_signed(Rm2, Rn0); }
+:MACBU Rm2, Rn0 	is op8=0xf9; op8=0x3b; Rm2 & Rn0 { am33_macb_unsigned(Rm2, Rn0); }
+:MACH Rm2, Rn0 		is op8=0xf9; op8=0x4b; Rm2 & Rn0 { am33_mach_signed(Rm2, Rn0); }
+:MACHU Rm2, Rn0 	is op8=0xf9; op8=0x5b; Rm2 & Rn0 { am33_mach_unsigned(Rm2, Rn0); }
+:DMACH Rm2, Rn0 	is op8=0xf9; op8=0x6b; Rm2 & Rn0 { am33_dmach_signed(Rm2, Rn0); }
+:DMACHU Rm2, Rn0 	is op8=0xf9; op8=0x7b; Rm2 & Rn0 { am33_dmach_unsigned(Rm2, Rn0); }
+:DMULH Rm2, Rn0 	is op8=0xf9; op8=0x8b; Rm2 & Rn0 {
+	local lhs_high:4 = Rm2 >> 16;
+	local rhs_high:4 = Rn0 >> 16;
+	MDRQ = sext(lhs_high:2) * sext(rhs_high:2);
+	Rn0 = sext(Rm2:2) * sext(Rn0:2);
+}
+:DMULHU Rm2, Rn0 	is op8=0xf9; op8=0x9b; Rm2 & Rn0 {
+	local lhs_high:4 = Rm2 >> 16;
+	local rhs_high:4 = Rn0 >> 16;
+	MDRQ = zext(lhs_high:2) * zext(rhs_high:2);
+	Rn0 = zext(Rm2:2) * zext(Rn0:2);
+}
+:SAT16 Rm2, Rn0 	is op8=0xf9; op8=0xab; Rm2 & Rn0 {
+	Rn0 = Rm2;
+	if (Rm2 s> 0x00007fff) goto <sat16_max>;
+	if (Rm2 s< 0xffff8000) goto <sat16_min>;
+	goto <sat16_done>;
+<sat16_max>
+	Rn0 = 0x00007fff;
+	goto <sat16_done>;
+<sat16_min>
+	Rn0 = 0xffff8000;
+<sat16_done>
+	update_ZN_S32(Rn0);
+}
+:MCSTE Rm2, Rn0 	is op8=0xf9; op8=0xbb; Rm2 & Rn0 { am33_mcste(Rm2, Rn0); }
+:SWAP Rm2, Rn0 	is op8=0xf9; op8=0xcb; Rm2 & Rn0 {
+	Rn0 = (Rm2 << 24) | ((Rm2 & 0x0000ff00) << 8) |
+		((Rm2 & 0x00ff0000) >> 8) | (Rm2 >> 24);
+}
+:SWAPH Rm2, Rn0 	is op8=0xf9; op8=0xdb; Rm2 & Rn0 {
+	Rn0 = ((Rm2 & 0x00ff00ff) << 8) | ((Rm2 & 0xff00ff00) >> 8);
+}
+:SWHW Rm2, Rn0 	is op8=0xf9; op8=0xeb; Rm2 & Rn0 {
+	Rn0 = (Rm2 << 16) | (Rm2 >> 16);
+}
+:BSCH Rm2, Rn0 	is op8=0xf9; op8=0xfb; Rm2 & Rn0 {
+	local position:4 = (Rn0 - 1) & 0x1f;
+	if ((Rn0 & 0x1f) != 0) goto <bsch_test>;
+	position = 31;
+<bsch_test>
+	if (((Rm2 >> position) & 1) != 0) goto <bsch_found>;
+	if (position == 0) goto <bsch_missing>;
+	position = position - 1;
+	goto <bsch_test>;
+<bsch_found>
+	Rn0 = position;
+	$(CF) = 0;
+	goto <bsch_done>;
+<bsch_missing>
+	Rn0 = 0;
+	$(CF) = 1;
+<bsch_done>
+}
+
+# Extended-operation immediate forms.
+:MAC SIMM8, Rn0 	is op8=0xfb; op8=0x0b; Rn2 & Rn0 & op4=op4l; SIMM8 {
+	am33_mac_signed(SIMM8, Rn0);
+}
+:MAC SIMM24, Rn0 	is op8=0xfd; op8=0x0b; Rn2 & Rn0 & op4=op4l; SIMM24 {
+	am33_mac_signed(SIMM24, Rn0);
+}
+:MAC IMM32, Rn0 	is op8=0xfe; op8=0x0b; Rn2 & Rn0 & op4=op4l; IMM32 {
+	am33_mac_signed(IMM32, Rn0);
+}
+:MACU IMM8, Rn0 	is op8=0xfb; op8=0x1b; Rn2 & Rn0 & op4=op4l; IMM8 {
+	am33_mac_unsigned(IMM8, Rn0);
+}
+:MACU IMM24, Rn0 	is op8=0xfd; op8=0x1b; Rn2 & Rn0 & op4=op4l; IMM24 {
+	am33_mac_unsigned(IMM24, Rn0);
+}
+:MACU IMM32, Rn0 	is op8=0xfe; op8=0x1b; Rn2 & Rn0 & op4=op4l; IMM32 {
+	am33_mac_unsigned(IMM32, Rn0);
+}
+:MACB SIMM8, Rn0 	is op8=0xfb; op8=0x2b; Rn2 & Rn0 & op4=op4l; SIMM8 {
+	am33_macb_signed(SIMM8, Rn0);
+}
+:MACB SIMM24, Rn0 is op8=0xfd; op8=0x2b; Rn2 & Rn0 & op4=op4l; SIMM24 {
+	am33_macb_signed(SIMM24, Rn0);
+}
+:MACB IMM32, Rn0 	is op8=0xfe; op8=0x2b; Rn2 & Rn0 & op4=op4l; IMM32 {
+	am33_macb_signed(IMM32, Rn0);
+}
+:MACBU IMM8, Rn0 	is op8=0xfb; op8=0x3b; Rn2 & Rn0 & op4=op4l; IMM8 {
+	am33_macb_unsigned(IMM8, Rn0);
+}
+:MACBU IMM24, Rn0 is op8=0xfd; op8=0x3b; Rn2 & Rn0 & op4=op4l; IMM24 {
+	am33_macb_unsigned(IMM24, Rn0);
+}
+:MACBU IMM32, Rn0 is op8=0xfe; op8=0x3b; Rn2 & Rn0 & op4=op4l; IMM32 {
+	am33_macb_unsigned(IMM32, Rn0);
+}
+:MACH SIMM8, Rn0 	is op8=0xfb; op8=0x4b; Rn2 & Rn0 & op4=op4l; SIMM8 {
+	local value:4 = sext(SIMM8); am33_mach_signed(value, Rn0);
+}
+:MACH SIMM24, Rn0 is op8=0xfd; op8=0x4b; Rn2 & Rn0 & op4=op4l; SIMM24 {
+	local value:4 = sext(SIMM24); am33_mach_signed(value, Rn0);
+}
+:MACH IMM32, Rn0 	is op8=0xfe; op8=0x4b; Rn2 & Rn0 & op4=op4l; IMM32 {
+	am33_mach_signed(IMM32, Rn0);
+}
+:MACHU IMM8, Rn0 is op8=0xfb; op8=0x5b; Rn2 & Rn0 & op4=op4l; IMM8 {
+	local value:4 = zext(IMM8); am33_mach_unsigned(value, Rn0);
+}
+:MACHU IMM24, Rn0 is op8=0xfd; op8=0x5b; Rn2 & Rn0 & op4=op4l; IMM24 {
+	local value:4 = zext(IMM24); am33_mach_unsigned(value, Rn0);
+}
+:MACHU IMM32, Rn0 is op8=0xfe; op8=0x5b; Rn2 & Rn0 & op4=op4l; IMM32 {
+	am33_mach_unsigned(IMM32, Rn0);
+}
+:DMACH IMM32, Rn0 is op8=0xfe; op8=0x6b; Rn2 & Rn0 & op4=op4l; IMM32 {
+	am33_dmach_signed(IMM32, Rn0);
+}
+:DMACHU IMM32, Rn0 is op8=0xfe; op8=0x7b; Rn2 & Rn0 & op4=op4l; IMM32 {
+	am33_dmach_unsigned(IMM32, Rn0);
+}
+:DMULH IMM32, Rn0 is op8=0xfe; op8=0x8b; Rn2 & Rn0 & op4=op4l; IMM32 {
+	local lhs_high:4 = IMM32 >> 16;
+	local rhs_high:4 = Rn0 >> 16;
+	MDRQ = sext(lhs_high:2) * sext(rhs_high:2);
+	Rn0 = sext(IMM32:2) * sext(Rn0:2);
+}
+:DMULHU IMM32, Rn0 is op8=0xfe; op8=0x9b; Rn2 & Rn0 & op4=op4l; IMM32 {
+	local lhs_high:4 = IMM32 >> 16;
+	local rhs_high:4 = Rn0 >> 16;
+	MDRQ = zext(lhs_high:2) * zext(rhs_high:2);
+	Rn0 = zext(IMM32:2) * zext(Rn0:2);
+}
+:MCSTE IMM8, Rn0 is op8=0xfb; op8=0xbb; Rn2 & Rn0 & op4=op4l; IMM8 {
+	local selector:4 = zext(IMM8); am33_mcste(selector, Rn0);
+}
+
+# LIW parallel operations (MN103E Instruction Manual, pp. 168-193).
+LIW_SIMM1: liw_simm1 is liw_simm1 {
+	local value:4 = liw_simm1;
+	if ((value & 8) == 0) goto <liw_simm1_done>;
+	value = value | 0xfffffff0;
+<liw_simm1_done>
+	export value;
+}
+LIW_SIMM2: liw_simm2 is liw_simm2 {
+	local value:4 = liw_simm2;
+	if ((value & 8) == 0) goto <liw_simm2_done>;
+	value = value | 0xfffffff0;
+<liw_simm2_done>
+	export value;
+}
+LIW_LOOP_STEP: liw_loop_step is liw_loop_step {
+	local value:4 = liw_loop_step;
+	if ((value & 8) == 0) goto <liw_loop_step_done>;
+	value = value | 0xfffffff0;
+<liw_loop_step_done>
+	export value;
+}
+
+liw_first_reg: "add"   is liw_first=0x0 { export  0:1; }
+liw_first_reg: "cmp"   is liw_first=0x1 { export  1:1; }
+liw_first_reg: "sub"   is liw_first=0x2 { export  2:1; }
+liw_first_reg: "mov"   is liw_first=0x3 { export  3:1; }
+liw_first_reg: "and"   is liw_first=0x8 { export  8:1; }
+liw_first_reg: "dmach" is liw_first=0x9 { export  9:1; }
+liw_first_reg: "xor"   is liw_first=0xa { export 10:1; }
+liw_first_reg: "swhw"  is liw_first=0xb { export 11:1; }
+liw_first_reg: "or"    is liw_first=0xc { export 12:1; }
+liw_first_reg: "sat16" is liw_first=0xd { export 13:1; }
+
+liw_first_imm: "add" is liw_first=0x4 { export 0:1; }
+liw_first_imm: "cmp" is liw_first=0x5 { export 1:1; }
+liw_first_imm: "sub" is liw_first=0x6 { export 2:1; }
+liw_first_imm: "mov" is liw_first=0x7 { export 3:1; }
+
+liw_second_reg: "add" is liw_second=0x0 { export  0:1; }
+liw_second_reg: "sub" is liw_second=0x2 { export  2:1; }
+liw_second_reg: "cmp" is liw_second=0x4 { export  4:1; }
+liw_second_reg: "mov" is liw_second=0x6 { export  6:1; }
+liw_second_reg: "asr" is liw_second=0x8 { export  8:1; }
+liw_second_reg: "lsr" is liw_second=0xa { export 10:1; }
+liw_second_reg: "asl" is liw_second=0xc { export 12:1; }
+
+liw_second_imm: "add" is liw_second=0x1 { export  0:1; }
+liw_second_imm: "sub" is liw_second=0x3 { export  2:1; }
+liw_second_imm: "cmp" is liw_second=0x5 { export  4:1; }
+liw_second_imm: "mov" is liw_second=0x7 { export  6:1; }
+liw_second_imm: "asr" is liw_second=0x9 { export  8:1; }
+liw_second_imm: "lsr" is liw_second=0xb { export 10:1; }
+liw_second_imm: "asl" is liw_second=0xd { export 12:1; }
+
+:^liw_first_reg^"_"^liw_second_reg liw_rm1, liw_rn1, liw_rm2, liw_rn2
+	is op8=0xf7; liw_first_reg & liw_second_reg; liw_rm1 & liw_rn1; liw_rm2 & liw_rn2 {
+	local source1:4 = liw_rm1;
+	local source2:4 = liw_rm2;
+	am33_liw_first(liw_first_reg, source1, liw_rn1);
+	am33_liw_second(liw_second_reg, source2, liw_rn2);
+}
+:^liw_first_reg^"_"^liw_second_imm liw_rm1, liw_rn1, LIW_SIMM2, liw_rn2
+	is op8=0xf7; liw_first_reg & liw_second_imm; liw_rm1 & liw_rn1; LIW_SIMM2 & liw_rn2 {
+	local source1:4 = liw_rm1;
+	local source2:4 = LIW_SIMM2;
+	am33_liw_first(liw_first_reg, source1, liw_rn1);
+	am33_liw_second(liw_second_imm, source2, liw_rn2);
+}
+:^liw_first_imm^"_"^liw_second_reg LIW_SIMM1, liw_rn1, liw_rm2, liw_rn2
+	is op8=0xf7; liw_first_imm & liw_second_reg; LIW_SIMM1 & liw_rn1; liw_rm2 & liw_rn2 {
+	local source1:4 = LIW_SIMM1;
+	local source2:4 = liw_rm2;
+	am33_liw_first(liw_first_imm, source1, liw_rn1);
+	am33_liw_second(liw_second_reg, source2, liw_rn2);
+}
+:^liw_first_imm^"_"^liw_second_imm LIW_SIMM1, liw_rn1, LIW_SIMM2, liw_rn2
+	is op8=0xf7; liw_first_imm & liw_second_imm; LIW_SIMM1 & liw_rn1; LIW_SIMM2 & liw_rn2 {
+	local source1:4 = LIW_SIMM1;
+	local source2:4 = LIW_SIMM2;
+	am33_liw_first(liw_first_imm, source1, liw_rn1);
+	am33_liw_second(liw_second_imm, source2, liw_rn2);
+}
+
+liw_loop_name: "LT" is liw_loop_cond=0x0 { export  0:1; }
+liw_loop_name: "GT" is liw_loop_cond=0x1 { export  1:1; }
+liw_loop_name: "GE" is liw_loop_cond=0x2 { export  2:1; }
+liw_loop_name: "LE" is liw_loop_cond=0x3 { export  3:1; }
+liw_loop_name: "CS" is liw_loop_cond=0x4 { export  4:1; }
+liw_loop_name: "HI" is liw_loop_cond=0x5 { export  5:1; }
+liw_loop_name: "CC" is liw_loop_cond=0x6 { export  6:1; }
+liw_loop_name: "LS" is liw_loop_cond=0x7 { export  7:1; }
+liw_loop_name: "EQ" is liw_loop_cond=0x8 { export  8:1; }
+liw_loop_name: "NE" is liw_loop_cond=0x9 { export  9:1; }
+liw_loop_name: "RA" is liw_loop_cond=0xa { export 10:1; }
+
+:"MOV_L"^liw_loop_name (liw_loop_base+, LIW_LOOP_STEP), liw_loop_dest
+	is op8=0xf7; op8=0xe0; liw_loop_dest & liw_loop_base; LIW_LOOP_STEP & liw_loop_name {
+	liw_loop_dest = *:4 liw_loop_base;
+	liw_loop_base = liw_loop_base + LIW_LOOP_STEP;
+	if (liw_loop_name == 0) goto <mov_l_lt>;
+	if (liw_loop_name == 1) goto <mov_l_gt>;
+	if (liw_loop_name == 2) goto <mov_l_ge>;
+	if (liw_loop_name == 3) goto <mov_l_le>;
+	if (liw_loop_name == 4) goto <mov_l_cs>;
+	if (liw_loop_name == 5) goto <mov_l_hi>;
+	if (liw_loop_name == 6) goto <mov_l_cc>;
+	if (liw_loop_name == 7) goto <mov_l_ls>;
+	if (liw_loop_name == 8) goto <mov_l_eq>;
+	if (liw_loop_name == 9) goto <mov_l_ne>;
+	goto <mov_l_branch>;
+<mov_l_lt>
+	if (($(NF) ^ $(VF)) != 0) goto <mov_l_branch>;
+	goto <mov_l_done>;
+<mov_l_gt>
+	if (($(ZF) | ($(NF) ^ $(VF))) == 0) goto <mov_l_branch>;
+	goto <mov_l_done>;
+<mov_l_ge>
+	if (($(NF) ^ $(VF)) == 0) goto <mov_l_branch>;
+	goto <mov_l_done>;
+<mov_l_le>
+	if (($(ZF) | ($(NF) ^ $(VF))) != 0) goto <mov_l_branch>;
+	goto <mov_l_done>;
+<mov_l_cs>
+	if ($(CF) != 0) goto <mov_l_branch>;
+	goto <mov_l_done>;
+<mov_l_hi>
+	if (($(CF) | $(ZF)) == 0) goto <mov_l_branch>;
+	goto <mov_l_done>;
+<mov_l_cc>
+	if ($(CF) == 0) goto <mov_l_branch>;
+	goto <mov_l_done>;
+<mov_l_ls>
+	if (($(CF) | $(ZF)) != 0) goto <mov_l_branch>;
+	goto <mov_l_done>;
+<mov_l_eq>
+	if ($(ZF) != 0) goto <mov_l_branch>;
+	goto <mov_l_done>;
+<mov_l_ne>
+	if ($(ZF) == 0) goto <mov_l_branch>;
+	goto <mov_l_done>;
+<mov_l_branch>
+	goto [LAR - 4];
+<mov_l_done>
+}
 
 
-# FPU SHIT. find it in "sim/mn10300/am33-2
-:FMOV (Rm2), FLn0 			is op8=0xf9; op8=0x20; Rm2 & FLn0  	{ FLn0 = *Rm2; }
-:FMOV (Rm2), FUn0 			is op8=0xf9; op8=0x21; Rm2 & FUn0  	{ FUn0 = *Rm2; }
-:FMOV (Rm2+), FLn0 			is op8=0xf9; op8=0x22; Rm2 & FLn0  	{ FLn0 = *Rm2; Rm2=Rm2+4; }
-:FMOV (Rm2+), FUn0 			is op8=0xf9; op8=0x23; Rm2 & FUn0  	{ FUn0 = *Rm2; Rm2=Rm2+4; }
-:FMOV ("SP"), FLn0 			is op8=0xf9; op8=0x24; FLn0  		{ FLn0 = *SP; }
-:FMOV ("SP"), FUn0 			is op8=0xf9; op8=0x25; FUn0  		{ FUn0 = *SP; }
-:FMOV Rm2, FLn0 			is op8=0xf9; op8=0x26; Rm2 & FLn0  	{ FLn0 = Rm2; }
-:FMOV Rm2, FUn0 			is op8=0xf9; op8=0x27; Rm2 & FUn0  	{ FUn0 = Rm2; }
-
-:FMOV (D8, "SP"), FLn0 		is op8=0xfb; op8=0x24; FLn0; D8  	{ local addr:4 = SP + zext(D8); FLn0 = *addr; }
-:FMOV (D8, "SP"), FUn0 		is op8=0xfb; op8=0x25; FUn0; D8  	{ local addr:4 = SP + zext(D8); FUn0 = *addr; }
-
-:FMOV FUm2, (IMM8, "SP") 	is op8=0xfb; op8=0x36; FUm2 & op4l=0; IMM8  	{ local addr:4 = SP + zext(IMM8); *addr = FUm2; }
-
-:FMOV IMM32, FLn0 		is op8=0xfe; op8=0x26; op4=0 & FLn0; IMM32  	{ FLn0 = IMM32; }
-:FMOV IMM32, FUn0 		is op8=0xfe; op8=0x27; op4=0 & FUn0; IMM32  	{ FUn0 = IMM32; }
-
-:FMUL IMM32, FLm2, FLn0 	is op8=0xfe; op4=7; FLm2 & FLn0; IMM32 { mn_todo(); } # TODO: the XY bit indicate upper or lower for float register bank. not sure how to do that
-
-# Is this defined in original?
+# System call instruction; the immediate selects the operating-system service.
 define pcodeop syscall;
 :SYSCALL is op8=0xf0; op4=0xe & op4l 		{  local id:1 = op4l & 0xf; syscall(id); }
-

@@ -1,0 +1,510 @@
+@include "am33.sinc"
+
+# AM33-2 floating-point register bank.  Each double register is the
+# architecture-defined even/odd pair beginning at the corresponding fsN.
+define register offset=0x200 size=4 [
+    fs0 fs1 fs2 fs3 fs4 fs5 fs6 fs7
+    fs8 fs9 fs10 fs11 fs12 fs13 fs14 fs15
+    fs16 fs17 fs18 fs19 fs20 fs21 fs22 fs23
+    fs24 fs25 fs26 fs27 fs28 fs29 fs30 fs31
+];
+define register offset=0x200 size=8 [
+    fd0 fd2 fd4 fd6 fd8 fd10 fd12 fd14
+    fd16 fd18 fd20 fd22 fd24 fd26 fd28 fd30
+];
+define register offset=0x280 size=4 [ fpcr ];
+
+define token fp_opcode (8)
+    fp7 = (1,7)
+    fp6 = (2,7)
+    fsm0_hi = (0,0)
+    fsm1_hi = (1,1)
+    fsm2_hi = (0,0)
+    fsm3_hi = (1,1)
+    fsacc_low = (0,1)
+    fsacc_l = (0,1)
+    fsacc_u = (0,1)
+;
+
+define token fp_tail (8)
+    fsn1_low_l = (4,7)
+    fsn1_low_u = (4,7)
+    fd_tail_l = (4,7)
+    fd_tail_u = (4,7)
+    fsn1_hi = (1,1)
+    fsn2_hi = (2,2)
+    fsn3_hi = (3,3)
+    fsacc_hi = (0,0)
+;
+
+define token fp_double_fields (8)
+    fd_zero = (0,3)
+    fd_high_zero = (4,7)
+    fpd_rhigh = (4,7)
+    fpd_rlow = (0,3)
+    fd_low0_l = (0,3)
+    fd_low0_u = (0,3)
+    fd_low2_l = (4,7)
+    fd_low2_u = (4,7)
+;
+
+attach variables [ FLn0 FLn2 FLm0 FLm2 FLd0 FLd2 ]
+    [ fs0 fs1 fs2 fs3 fs4 fs5 fs6 fs7 fs8 fs9 fs10 fs11 fs12 fs13 fs14 fs15 ];
+attach variables [ FUn0 FUn2 FUm0 FUm2 FUd0 FUd2 ]
+    [ fs16 fs17 fs18 fs19 fs20 fs21 fs22 fs23 fs24 fs25 fs26 fs27 fs28 fs29 fs30 fs31 ];
+
+attach variables [ fd_low0_l fd_low2_l ]
+    [ fd0 _ fd2 _ fd4 _ fd6 _ fd8 _ fd10 _ fd12 _ fd14 _ ];
+attach variables [ fd_low0_u fd_low2_u ]
+    [ fd16 _ fd18 _ fd20 _ fd22 _ fd24 _ fd26 _ fd28 _ fd30 _ ];
+attach variables [ fpd_rhigh fpd_rlow ]
+    [ R0 R1 R2 R3 R4 R5 R6 R7 A0 A1 A2 A3 D0 D1 D2 D3 ];
+
+# GNU names these split fields FSM/FSN.  Attach duplicate low-bit fields to
+# the lower and upper banks; root constructors select them with the separate
+# bank bit specified by the architecture.
+attach variables [ fsn1_low_l ]
+    [ fs0 fs1 fs2 fs3 fs4 fs5 fs6 fs7 fs8 fs9 fs10 fs11 fs12 fs13 fs14 fs15 ];
+attach variables [ fsn1_low_u ]
+    [ fs16 fs17 fs18 fs19 fs20 fs21 fs22 fs23 fs24 fs25 fs26 fs27 fs28 fs29 fs30 fs31 ];
+attach variables [ fd_tail_l ]
+    [ fd0 _ fd2 _ fd4 _ fd6 _ fd8 _ fd10 _ fd12 _ fd14 _ ];
+attach variables [ fd_tail_u ]
+    [ fd16 _ fd18 _ fd20 _ fd22 _ fd24 _ fd26 _ fd28 _ fd30 _ ];
+attach variables [ fsacc_l ] [ fs0 fs1 fs2 fs3 ];
+attach variables [ fsacc_u ] [ fs4 fs5 fs6 fs7 ];
+
+@define FPL "fpcr[21,1]"
+@define FPG "fpcr[20,1]"
+@define FPE "fpcr[19,1]"
+@define FPU "fpcr[18,1]"
+
+macro fp_compare(left, right) {
+    $(FPU) = nan(left) || nan(right);
+    $(FPL) = !$(FPU) && (left f< right);
+    $(FPG) = !$(FPU) && (left f> right);
+    $(FPE) = !$(FPU) && (left f== right);
+}
+
+macro fp_loop_if(condition) {
+    if (!condition) goto <fp_loop_done>;
+    PC = LAR - 4;
+    goto [PC];
+<fp_loop_done>
+}
+
+# Floating-condition branches (MN103E instruction manual pp. 296-297).
+:FBEQ D8rel  is op8=0xf8; op8=0xd0; D8rel { if ($(FPE)) goto D8rel; }
+:FBNE D8rel  is op8=0xf8; op8=0xd1; D8rel { if ($(FPU) || $(FPL) || $(FPG)) goto D8rel; }
+:FBGT D8rel  is op8=0xf8; op8=0xd2; D8rel { if ($(FPG)) goto D8rel; }
+:FBGE D8rel  is op8=0xf8; op8=0xd3; D8rel { if ($(FPG) || $(FPE)) goto D8rel; }
+:FBLT D8rel  is op8=0xf8; op8=0xd4; D8rel { if ($(FPL)) goto D8rel; }
+:FBLE D8rel  is op8=0xf8; op8=0xd5; D8rel { if ($(FPL) || $(FPE)) goto D8rel; }
+:FBUO D8rel  is op8=0xf8; op8=0xd6; D8rel { if ($(FPU)) goto D8rel; }
+:FBLG D8rel  is op8=0xf8; op8=0xd7; D8rel { if ($(FPL) || $(FPG)) goto D8rel; }
+:FBLEG D8rel is op8=0xf8; op8=0xd8; D8rel { if ($(FPL) || $(FPE) || $(FPG)) goto D8rel; }
+:FBUG D8rel  is op8=0xf8; op8=0xd9; D8rel { if ($(FPU) || $(FPG)) goto D8rel; }
+:FBUGE D8rel is op8=0xf8; op8=0xda; D8rel { if ($(FPU) || $(FPG) || $(FPE)) goto D8rel; }
+:FBUL D8rel  is op8=0xf8; op8=0xdb; D8rel { if ($(FPU) || $(FPL)) goto D8rel; }
+:FBULE D8rel is op8=0xf8; op8=0xdc; D8rel { if ($(FPU) || $(FPL) || $(FPE)) goto D8rel; }
+:FBUE D8rel  is op8=0xf8; op8=0xdd; D8rel { if ($(FPU) || $(FPE)) goto D8rel; }
+
+:FLEQ  is op8=0xf0; op8=0xd0 { fp_loop_if($(FPE)); }
+:FLNE  is op8=0xf0; op8=0xd1 { fp_loop_if($(FPU) || $(FPL) || $(FPG)); }
+:FLGT  is op8=0xf0; op8=0xd2 { fp_loop_if($(FPG)); }
+:FLGE  is op8=0xf0; op8=0xd3 { fp_loop_if($(FPG) || $(FPE)); }
+:FLLT  is op8=0xf0; op8=0xd4 { fp_loop_if($(FPL)); }
+:FLLE  is op8=0xf0; op8=0xd5 { fp_loop_if($(FPL) || $(FPE)); }
+:FLUO  is op8=0xf0; op8=0xd6 { fp_loop_if($(FPU)); }
+:FLLG  is op8=0xf0; op8=0xd7 { fp_loop_if($(FPL) || $(FPG)); }
+:FLLEG is op8=0xf0; op8=0xd8 { fp_loop_if($(FPL) || $(FPE) || $(FPG)); }
+:FLUG  is op8=0xf0; op8=0xd9 { fp_loop_if($(FPU) || $(FPG)); }
+:FLUGE is op8=0xf0; op8=0xda { fp_loop_if($(FPU) || $(FPG) || $(FPE)); }
+:FLUL  is op8=0xf0; op8=0xdb { fp_loop_if($(FPU) || $(FPL)); }
+:FLULE is op8=0xf0; op8=0xdc { fp_loop_if($(FPU) || $(FPL) || $(FPE)); }
+:FLUE  is op8=0xf0; op8=0xdd { fp_loop_if($(FPU) || $(FPE)); }
+
+# Cache prefetch is an architectural memory hint with no data result.
+:DCPF (Rm2) is op8=0xf9; op8=0xa6; Rm2 & op4l=0 { local ignored:1 = *:1 Rm2; }
+:DCPF ("SP") is op8=0xf9; op8=0xa7; op8=0 { local ignored:1 = *:1 SP; }
+:DCPF (Rm2, Rn0) is op8=0xfb; op8=0xa6; Rm2 & Rn0; op8=0 { local a:4=Rm2+Rn0; local ignored:1=*:1 a; }
+:DCPF (D8, Rm2) is op8=0xfb; op8=0xa7; Rm2 & op4l=0; D8 { local a:4=Rm2+sext(D8); local ignored:1=*:1 a; }
+:DCPF (D24, Rm2) is op8=0xfd; op8=0xa7; Rm2 & op4l=0; D24 { local a:4=Rm2+sext(D24); local ignored:1=*:1 a; }
+:DCPF (IMM32, Rm2) is op8=0xfe; op8=0x46; Rm2 & op4l=0; IMM32 { local a:4=Rm2+IMM32; local ignored:1=*:1 a; }
+
+# Explicit bank-bit constructors are generated below.
+# Unary, conversion, compare, and arithmetic forms use native floating p-code.
+:FTOI FLn2, fsn1_low_l is op8=0xfb; op8=0x40; op4l=0 & FLn2; fsn1_low_l & fsn1_hi=0 & fsn2_hi=0 & fsn3_hi=0 & fsacc_hi=0 { fsn1_low_l = trunc(FLn2); }
+:ITOF FLn2, fsn1_low_l is op8=0xfb; op8=0x42; op4l=0 & FLn2; fsn1_low_l & fsn1_hi=0 & fsn2_hi=0 & fsn3_hi=0 & fsacc_hi=0 { fsn1_low_l = int2float(FLn2); }
+:FABS FLn2, fsn1_low_l is op8=0xfb; op8=0x44; op4l=0 & FLn2; fsn1_low_l & fsn1_hi=0 & fsn2_hi=0 & fsn3_hi=0 & fsacc_hi=0 { fsn1_low_l = abs(FLn2); }
+:FNEG FLn2, fsn1_low_l is op8=0xfb; op8=0x46; op4l=0 & FLn2; fsn1_low_l & fsn1_hi=0 & fsn2_hi=0 & fsn3_hi=0 & fsacc_hi=0 { fsn1_low_l = f- FLn2; }
+:FRSQRT FLn2, fsn1_low_l is op8=0xfb; op8=0x50; op4l=0 & FLn2; fsn1_low_l & fsn1_hi=0 & fsn2_hi=0 & fsn3_hi=0 & fsacc_hi=0 { local one:4=1; fsn1_low_l = int2float(one) f/ sqrt(FLn2); }
+:FSQRT FLn2, fsn1_low_l is op8=0xfb; op8=0x54; op4l=0 & FLn2; fsn1_low_l & fsn1_hi=0 & fsn2_hi=0 & fsn3_hi=0 & fsacc_hi=0 { fsn1_low_l = sqrt(FLn2); }
+:FTOD FLn2, fd_tail_l is op8=0xfb; op8=0x52; op4l=0 & FLn2; fd_tail_l & fsn1_hi=0 & fsn2_hi=0 & fsn3_hi=0 & fsacc_hi=0 { fd_tail_l = float2float(FLn2); }
+:DTOF fd_low2_l, fsn1_low_l is op8=0xfb; op8=0x56; fd_zero=0 & fd_low2_l; fsn1_low_l & fsn1_hi=0 & fsn2_hi=0 & fsn3_hi=0 & fsacc_hi=0 { fsn1_low_l = float2float(fd_low2_l); }
+:FABS fd_low2_l, fd_tail_l is op8=0xfb; op8=0xc4; fd_zero=0 & fd_low2_l; fd_tail_l & fsn1_hi=0 & fsn2_hi=0 & fsn3_hi=0 & fsacc_hi=0 { fd_tail_l = abs(fd_low2_l); }
+:FNEG fd_low2_l, fd_tail_l is op8=0xfb; op8=0xc6; fd_zero=0 & fd_low2_l; fd_tail_l & fsn1_hi=0 & fsn2_hi=0 & fsn3_hi=0 & fsacc_hi=0 { fd_tail_l = f- fd_low2_l; }
+:FRSQRT fd_low2_l, fd_tail_l is op8=0xfb; op8=0xd0; fd_zero=0 & fd_low2_l; fd_tail_l & fsn1_hi=0 & fsn2_hi=0 & fsn3_hi=0 & fsacc_hi=0 { local one:8=1; fd_tail_l = int2float(one) f/ sqrt(fd_low2_l); }
+:FSQRT fd_low2_l, fd_tail_l is op8=0xfb; op8=0xd4; fd_zero=0 & fd_low2_l; fd_tail_l & fsn1_hi=0 & fsn2_hi=0 & fsn3_hi=0 & fsacc_hi=0 { fd_tail_l = sqrt(fd_low2_l); }
+:FTOI FLn2, fsn1_low_u is op8=0xfb; op8=0x40; op4l=0 & FLn2; fsn1_low_u & fsn1_hi=1 & fsn2_hi=0 & fsn3_hi=0 & fsacc_hi=0 { fsn1_low_u = trunc(FLn2); }
+:ITOF FLn2, fsn1_low_u is op8=0xfb; op8=0x42; op4l=0 & FLn2; fsn1_low_u & fsn1_hi=1 & fsn2_hi=0 & fsn3_hi=0 & fsacc_hi=0 { fsn1_low_u = int2float(FLn2); }
+:FABS FLn2, fsn1_low_u is op8=0xfb; op8=0x44; op4l=0 & FLn2; fsn1_low_u & fsn1_hi=1 & fsn2_hi=0 & fsn3_hi=0 & fsacc_hi=0 { fsn1_low_u = abs(FLn2); }
+:FNEG FLn2, fsn1_low_u is op8=0xfb; op8=0x46; op4l=0 & FLn2; fsn1_low_u & fsn1_hi=1 & fsn2_hi=0 & fsn3_hi=0 & fsacc_hi=0 { fsn1_low_u = f- FLn2; }
+:FRSQRT FLn2, fsn1_low_u is op8=0xfb; op8=0x50; op4l=0 & FLn2; fsn1_low_u & fsn1_hi=1 & fsn2_hi=0 & fsn3_hi=0 & fsacc_hi=0 { local one:4=1; fsn1_low_u = int2float(one) f/ sqrt(FLn2); }
+:FSQRT FLn2, fsn1_low_u is op8=0xfb; op8=0x54; op4l=0 & FLn2; fsn1_low_u & fsn1_hi=1 & fsn2_hi=0 & fsn3_hi=0 & fsacc_hi=0 { fsn1_low_u = sqrt(FLn2); }
+:FTOD FLn2, fd_tail_u is op8=0xfb; op8=0x52; op4l=0 & FLn2; fd_tail_u & fsn1_hi=1 & fsn2_hi=0 & fsn3_hi=0 & fsacc_hi=0 { fd_tail_u = float2float(FLn2); }
+:DTOF fd_low2_l, fsn1_low_u is op8=0xfb; op8=0x56; fd_zero=0 & fd_low2_l; fsn1_low_u & fsn1_hi=1 & fsn2_hi=0 & fsn3_hi=0 & fsacc_hi=0 { fsn1_low_u = float2float(fd_low2_l); }
+:FABS fd_low2_l, fd_tail_u is op8=0xfb; op8=0xc4; fd_zero=0 & fd_low2_l; fd_tail_u & fsn1_hi=1 & fsn2_hi=0 & fsn3_hi=0 & fsacc_hi=0 { fd_tail_u = abs(fd_low2_l); }
+:FNEG fd_low2_l, fd_tail_u is op8=0xfb; op8=0xc6; fd_zero=0 & fd_low2_l; fd_tail_u & fsn1_hi=1 & fsn2_hi=0 & fsn3_hi=0 & fsacc_hi=0 { fd_tail_u = f- fd_low2_l; }
+:FRSQRT fd_low2_l, fd_tail_u is op8=0xfb; op8=0xd0; fd_zero=0 & fd_low2_l; fd_tail_u & fsn1_hi=1 & fsn2_hi=0 & fsn3_hi=0 & fsacc_hi=0 { local one:8=1; fd_tail_u = int2float(one) f/ sqrt(fd_low2_l); }
+:FSQRT fd_low2_l, fd_tail_u is op8=0xfb; op8=0xd4; fd_zero=0 & fd_low2_l; fd_tail_u & fsn1_hi=1 & fsn2_hi=0 & fsn3_hi=0 & fsacc_hi=0 { fd_tail_u = sqrt(fd_low2_l); }
+:FTOI FUn2, fsn1_low_l is op8=0xfb; op8=0x40; op4l=0 & FUn2; fsn1_low_l & fsn1_hi=0 & fsn2_hi=0 & fsn3_hi=1 & fsacc_hi=0 { fsn1_low_l = trunc(FUn2); }
+:ITOF FUn2, fsn1_low_l is op8=0xfb; op8=0x42; op4l=0 & FUn2; fsn1_low_l & fsn1_hi=0 & fsn2_hi=0 & fsn3_hi=1 & fsacc_hi=0 { fsn1_low_l = int2float(FUn2); }
+:FABS FUn2, fsn1_low_l is op8=0xfb; op8=0x44; op4l=0 & FUn2; fsn1_low_l & fsn1_hi=0 & fsn2_hi=0 & fsn3_hi=1 & fsacc_hi=0 { fsn1_low_l = abs(FUn2); }
+:FNEG FUn2, fsn1_low_l is op8=0xfb; op8=0x46; op4l=0 & FUn2; fsn1_low_l & fsn1_hi=0 & fsn2_hi=0 & fsn3_hi=1 & fsacc_hi=0 { fsn1_low_l = f- FUn2; }
+:FRSQRT FUn2, fsn1_low_l is op8=0xfb; op8=0x50; op4l=0 & FUn2; fsn1_low_l & fsn1_hi=0 & fsn2_hi=0 & fsn3_hi=1 & fsacc_hi=0 { local one:4=1; fsn1_low_l = int2float(one) f/ sqrt(FUn2); }
+:FSQRT FUn2, fsn1_low_l is op8=0xfb; op8=0x54; op4l=0 & FUn2; fsn1_low_l & fsn1_hi=0 & fsn2_hi=0 & fsn3_hi=1 & fsacc_hi=0 { fsn1_low_l = sqrt(FUn2); }
+:FTOD FUn2, fd_tail_l is op8=0xfb; op8=0x52; op4l=0 & FUn2; fd_tail_l & fsn1_hi=0 & fsn2_hi=0 & fsn3_hi=1 & fsacc_hi=0 { fd_tail_l = float2float(FUn2); }
+:DTOF fd_low2_u, fsn1_low_l is op8=0xfb; op8=0x56; fd_zero=0 & fd_low2_u; fsn1_low_l & fsn1_hi=0 & fsn2_hi=0 & fsn3_hi=1 & fsacc_hi=0 { fsn1_low_l = float2float(fd_low2_u); }
+:FABS fd_low2_u, fd_tail_l is op8=0xfb; op8=0xc4; fd_zero=0 & fd_low2_u; fd_tail_l & fsn1_hi=0 & fsn2_hi=0 & fsn3_hi=1 & fsacc_hi=0 { fd_tail_l = abs(fd_low2_u); }
+:FNEG fd_low2_u, fd_tail_l is op8=0xfb; op8=0xc6; fd_zero=0 & fd_low2_u; fd_tail_l & fsn1_hi=0 & fsn2_hi=0 & fsn3_hi=1 & fsacc_hi=0 { fd_tail_l = f- fd_low2_u; }
+:FRSQRT fd_low2_u, fd_tail_l is op8=0xfb; op8=0xd0; fd_zero=0 & fd_low2_u; fd_tail_l & fsn1_hi=0 & fsn2_hi=0 & fsn3_hi=1 & fsacc_hi=0 { local one:8=1; fd_tail_l = int2float(one) f/ sqrt(fd_low2_u); }
+:FSQRT fd_low2_u, fd_tail_l is op8=0xfb; op8=0xd4; fd_zero=0 & fd_low2_u; fd_tail_l & fsn1_hi=0 & fsn2_hi=0 & fsn3_hi=1 & fsacc_hi=0 { fd_tail_l = sqrt(fd_low2_u); }
+:FTOI FUn2, fsn1_low_u is op8=0xfb; op8=0x40; op4l=0 & FUn2; fsn1_low_u & fsn1_hi=1 & fsn2_hi=0 & fsn3_hi=1 & fsacc_hi=0 { fsn1_low_u = trunc(FUn2); }
+:ITOF FUn2, fsn1_low_u is op8=0xfb; op8=0x42; op4l=0 & FUn2; fsn1_low_u & fsn1_hi=1 & fsn2_hi=0 & fsn3_hi=1 & fsacc_hi=0 { fsn1_low_u = int2float(FUn2); }
+:FABS FUn2, fsn1_low_u is op8=0xfb; op8=0x44; op4l=0 & FUn2; fsn1_low_u & fsn1_hi=1 & fsn2_hi=0 & fsn3_hi=1 & fsacc_hi=0 { fsn1_low_u = abs(FUn2); }
+:FNEG FUn2, fsn1_low_u is op8=0xfb; op8=0x46; op4l=0 & FUn2; fsn1_low_u & fsn1_hi=1 & fsn2_hi=0 & fsn3_hi=1 & fsacc_hi=0 { fsn1_low_u = f- FUn2; }
+:FRSQRT FUn2, fsn1_low_u is op8=0xfb; op8=0x50; op4l=0 & FUn2; fsn1_low_u & fsn1_hi=1 & fsn2_hi=0 & fsn3_hi=1 & fsacc_hi=0 { local one:4=1; fsn1_low_u = int2float(one) f/ sqrt(FUn2); }
+:FSQRT FUn2, fsn1_low_u is op8=0xfb; op8=0x54; op4l=0 & FUn2; fsn1_low_u & fsn1_hi=1 & fsn2_hi=0 & fsn3_hi=1 & fsacc_hi=0 { fsn1_low_u = sqrt(FUn2); }
+:FTOD FUn2, fd_tail_u is op8=0xfb; op8=0x52; op4l=0 & FUn2; fd_tail_u & fsn1_hi=1 & fsn2_hi=0 & fsn3_hi=1 & fsacc_hi=0 { fd_tail_u = float2float(FUn2); }
+:DTOF fd_low2_u, fsn1_low_u is op8=0xfb; op8=0x56; fd_zero=0 & fd_low2_u; fsn1_low_u & fsn1_hi=1 & fsn2_hi=0 & fsn3_hi=1 & fsacc_hi=0 { fsn1_low_u = float2float(fd_low2_u); }
+:FABS fd_low2_u, fd_tail_u is op8=0xfb; op8=0xc4; fd_zero=0 & fd_low2_u; fd_tail_u & fsn1_hi=1 & fsn2_hi=0 & fsn3_hi=1 & fsacc_hi=0 { fd_tail_u = abs(fd_low2_u); }
+:FNEG fd_low2_u, fd_tail_u is op8=0xfb; op8=0xc6; fd_zero=0 & fd_low2_u; fd_tail_u & fsn1_hi=1 & fsn2_hi=0 & fsn3_hi=1 & fsacc_hi=0 { fd_tail_u = f- fd_low2_u; }
+:FRSQRT fd_low2_u, fd_tail_u is op8=0xfb; op8=0xd0; fd_zero=0 & fd_low2_u; fd_tail_u & fsn1_hi=1 & fsn2_hi=0 & fsn3_hi=1 & fsacc_hi=0 { local one:8=1; fd_tail_u = int2float(one) f/ sqrt(fd_low2_u); }
+:FSQRT fd_low2_u, fd_tail_u is op8=0xfb; op8=0xd4; fd_zero=0 & fd_low2_u; fd_tail_u & fsn1_hi=1 & fsn2_hi=0 & fsn3_hi=1 & fsacc_hi=0 { fd_tail_u = sqrt(fd_low2_u); }
+:FABS FLn0 is op8=0xf9; fp7=0x22 & fsm0_hi=0; FLn0 { FLn0 = abs(FLn0); }
+:FNEG FLn0 is op8=0xf9; fp7=0x23 & fsm0_hi=0; FLn0 { FLn0 = f- FLn0; }
+:FRSQRT FLn0 is op8=0xf9; fp7=0x28 & fsm0_hi=0; FLn0 { local one:4=1; FLn0 = int2float(one) f/ sqrt(FLn0); }
+:FSQRT FLn0 is op8=0xf9; fp7=0x29 & fsm0_hi=0; FLn0 { FLn0 = sqrt(FLn0); }
+:FABS fd_low0_l is op8=0xf9; fp7=0x62 & fsm0_hi=0; fd_low0_l { fd_low0_l = abs(fd_low0_l); }
+:FNEG fd_low0_l is op8=0xf9; fp7=0x63 & fsm0_hi=0; fd_low0_l { fd_low0_l = f- fd_low0_l; }
+:FRSQRT fd_low0_l is op8=0xf9; fp7=0x68 & fsm0_hi=0; fd_low0_l { local one:8=1; fd_low0_l = int2float(one) f/ sqrt(fd_low0_l); }
+:FSQRT fd_low0_l is op8=0xf9; fp7=0x69 & fsm0_hi=0; fd_low0_l { fd_low0_l = sqrt(fd_low0_l); }
+:FABS FUn0 is op8=0xf9; fp7=0x22 & fsm0_hi=1; FUn0 { FUn0 = abs(FUn0); }
+:FNEG FUn0 is op8=0xf9; fp7=0x23 & fsm0_hi=1; FUn0 { FUn0 = f- FUn0; }
+:FRSQRT FUn0 is op8=0xf9; fp7=0x28 & fsm0_hi=1; FUn0 { local one:4=1; FUn0 = int2float(one) f/ sqrt(FUn0); }
+:FSQRT FUn0 is op8=0xf9; fp7=0x29 & fsm0_hi=1; FUn0 { FUn0 = sqrt(FUn0); }
+:FABS fd_low0_u is op8=0xf9; fp7=0x62 & fsm0_hi=1; fd_low0_u { fd_low0_u = abs(fd_low0_u); }
+:FNEG fd_low0_u is op8=0xf9; fp7=0x63 & fsm0_hi=1; fd_low0_u { fd_low0_u = f- fd_low0_u; }
+:FRSQRT fd_low0_u is op8=0xf9; fp7=0x68 & fsm0_hi=1; fd_low0_u { local one:8=1; fd_low0_u = int2float(one) f/ sqrt(fd_low0_u); }
+:FSQRT fd_low0_u is op8=0xf9; fp7=0x69 & fsm0_hi=1; fd_low0_u { fd_low0_u = sqrt(fd_low0_u); }
+:FCMP FLn2, FLn0 is op8=0xf9; fp6=0x15 & fsm1_hi=0 & fsm0_hi=0; FLn2 & FLn0 { fp_compare(FLn2, FLn0); }
+:FCMP fd_low2_l, fd_low0_l is op8=0xf9; fp6=0x35 & fsm1_hi=0 & fsm0_hi=0; fd_low2_l & fd_low0_l { fp_compare(fd_low2_l, fd_low0_l); }
+:FADD FLn2, FLn0 is op8=0xf9; fp6=0x18 & fsm1_hi=0 & fsm0_hi=0; FLn2 & FLn0 { FLn0 = FLn0 f+ FLn2; }
+:FSUB FLn2, FLn0 is op8=0xf9; fp6=0x19 & fsm1_hi=0 & fsm0_hi=0; FLn2 & FLn0 { FLn0 = FLn0 f- FLn2; }
+:FMUL FLn2, FLn0 is op8=0xf9; fp6=0x1c & fsm1_hi=0 & fsm0_hi=0; FLn2 & FLn0 { FLn0 = FLn0 f* FLn2; }
+:FDIV FLn2, FLn0 is op8=0xf9; fp6=0x1d & fsm1_hi=0 & fsm0_hi=0; FLn2 & FLn0 { FLn0 = FLn0 f/ FLn2; }
+:FADD fd_low2_l, fd_low0_l is op8=0xf9; fp6=0x38 & fsm1_hi=0 & fsm0_hi=0; fd_low2_l & fd_low0_l { fd_low0_l = fd_low0_l f+ fd_low2_l; }
+:FSUB fd_low2_l, fd_low0_l is op8=0xf9; fp6=0x39 & fsm1_hi=0 & fsm0_hi=0; fd_low2_l & fd_low0_l { fd_low0_l = fd_low0_l f- fd_low2_l; }
+:FMUL fd_low2_l, fd_low0_l is op8=0xf9; fp6=0x3c & fsm1_hi=0 & fsm0_hi=0; fd_low2_l & fd_low0_l { fd_low0_l = fd_low0_l f* fd_low2_l; }
+:FDIV fd_low2_l, fd_low0_l is op8=0xf9; fp6=0x3d & fsm1_hi=0 & fsm0_hi=0; fd_low2_l & fd_low0_l { fd_low0_l = fd_low0_l f/ fd_low2_l; }
+:FCMP FLn2, FUn0 is op8=0xf9; fp6=0x15 & fsm1_hi=0 & fsm0_hi=1; FLn2 & FUn0 { fp_compare(FLn2, FUn0); }
+:FCMP fd_low2_l, fd_low0_u is op8=0xf9; fp6=0x35 & fsm1_hi=0 & fsm0_hi=1; fd_low2_l & fd_low0_u { fp_compare(fd_low2_l, fd_low0_u); }
+:FADD FLn2, FUn0 is op8=0xf9; fp6=0x18 & fsm1_hi=0 & fsm0_hi=1; FLn2 & FUn0 { FUn0 = FUn0 f+ FLn2; }
+:FSUB FLn2, FUn0 is op8=0xf9; fp6=0x19 & fsm1_hi=0 & fsm0_hi=1; FLn2 & FUn0 { FUn0 = FUn0 f- FLn2; }
+:FMUL FLn2, FUn0 is op8=0xf9; fp6=0x1c & fsm1_hi=0 & fsm0_hi=1; FLn2 & FUn0 { FUn0 = FUn0 f* FLn2; }
+:FDIV FLn2, FUn0 is op8=0xf9; fp6=0x1d & fsm1_hi=0 & fsm0_hi=1; FLn2 & FUn0 { FUn0 = FUn0 f/ FLn2; }
+:FADD fd_low2_l, fd_low0_u is op8=0xf9; fp6=0x38 & fsm1_hi=0 & fsm0_hi=1; fd_low2_l & fd_low0_u { fd_low0_u = fd_low0_u f+ fd_low2_l; }
+:FSUB fd_low2_l, fd_low0_u is op8=0xf9; fp6=0x39 & fsm1_hi=0 & fsm0_hi=1; fd_low2_l & fd_low0_u { fd_low0_u = fd_low0_u f- fd_low2_l; }
+:FMUL fd_low2_l, fd_low0_u is op8=0xf9; fp6=0x3c & fsm1_hi=0 & fsm0_hi=1; fd_low2_l & fd_low0_u { fd_low0_u = fd_low0_u f* fd_low2_l; }
+:FDIV fd_low2_l, fd_low0_u is op8=0xf9; fp6=0x3d & fsm1_hi=0 & fsm0_hi=1; fd_low2_l & fd_low0_u { fd_low0_u = fd_low0_u f/ fd_low2_l; }
+:FCMP FUn2, FLn0 is op8=0xf9; fp6=0x15 & fsm1_hi=1 & fsm0_hi=0; FUn2 & FLn0 { fp_compare(FUn2, FLn0); }
+:FCMP fd_low2_u, fd_low0_l is op8=0xf9; fp6=0x35 & fsm1_hi=1 & fsm0_hi=0; fd_low2_u & fd_low0_l { fp_compare(fd_low2_u, fd_low0_l); }
+:FADD FUn2, FLn0 is op8=0xf9; fp6=0x18 & fsm1_hi=1 & fsm0_hi=0; FUn2 & FLn0 { FLn0 = FLn0 f+ FUn2; }
+:FSUB FUn2, FLn0 is op8=0xf9; fp6=0x19 & fsm1_hi=1 & fsm0_hi=0; FUn2 & FLn0 { FLn0 = FLn0 f- FUn2; }
+:FMUL FUn2, FLn0 is op8=0xf9; fp6=0x1c & fsm1_hi=1 & fsm0_hi=0; FUn2 & FLn0 { FLn0 = FLn0 f* FUn2; }
+:FDIV FUn2, FLn0 is op8=0xf9; fp6=0x1d & fsm1_hi=1 & fsm0_hi=0; FUn2 & FLn0 { FLn0 = FLn0 f/ FUn2; }
+:FADD fd_low2_u, fd_low0_l is op8=0xf9; fp6=0x38 & fsm1_hi=1 & fsm0_hi=0; fd_low2_u & fd_low0_l { fd_low0_l = fd_low0_l f+ fd_low2_u; }
+:FSUB fd_low2_u, fd_low0_l is op8=0xf9; fp6=0x39 & fsm1_hi=1 & fsm0_hi=0; fd_low2_u & fd_low0_l { fd_low0_l = fd_low0_l f- fd_low2_u; }
+:FMUL fd_low2_u, fd_low0_l is op8=0xf9; fp6=0x3c & fsm1_hi=1 & fsm0_hi=0; fd_low2_u & fd_low0_l { fd_low0_l = fd_low0_l f* fd_low2_u; }
+:FDIV fd_low2_u, fd_low0_l is op8=0xf9; fp6=0x3d & fsm1_hi=1 & fsm0_hi=0; fd_low2_u & fd_low0_l { fd_low0_l = fd_low0_l f/ fd_low2_u; }
+:FCMP FUn2, FUn0 is op8=0xf9; fp6=0x15 & fsm1_hi=1 & fsm0_hi=1; FUn2 & FUn0 { fp_compare(FUn2, FUn0); }
+:FCMP fd_low2_u, fd_low0_u is op8=0xf9; fp6=0x35 & fsm1_hi=1 & fsm0_hi=1; fd_low2_u & fd_low0_u { fp_compare(fd_low2_u, fd_low0_u); }
+:FADD FUn2, FUn0 is op8=0xf9; fp6=0x18 & fsm1_hi=1 & fsm0_hi=1; FUn2 & FUn0 { FUn0 = FUn0 f+ FUn2; }
+:FSUB FUn2, FUn0 is op8=0xf9; fp6=0x19 & fsm1_hi=1 & fsm0_hi=1; FUn2 & FUn0 { FUn0 = FUn0 f- FUn2; }
+:FMUL FUn2, FUn0 is op8=0xf9; fp6=0x1c & fsm1_hi=1 & fsm0_hi=1; FUn2 & FUn0 { FUn0 = FUn0 f* FUn2; }
+:FDIV FUn2, FUn0 is op8=0xf9; fp6=0x1d & fsm1_hi=1 & fsm0_hi=1; FUn2 & FUn0 { FUn0 = FUn0 f/ FUn2; }
+:FADD fd_low2_u, fd_low0_u is op8=0xf9; fp6=0x38 & fsm1_hi=1 & fsm0_hi=1; fd_low2_u & fd_low0_u { fd_low0_u = fd_low0_u f+ fd_low2_u; }
+:FSUB fd_low2_u, fd_low0_u is op8=0xf9; fp6=0x39 & fsm1_hi=1 & fsm0_hi=1; fd_low2_u & fd_low0_u { fd_low0_u = fd_low0_u f- fd_low2_u; }
+:FMUL fd_low2_u, fd_low0_u is op8=0xf9; fp6=0x3c & fsm1_hi=1 & fsm0_hi=1; fd_low2_u & fd_low0_u { fd_low0_u = fd_low0_u f* fd_low2_u; }
+:FDIV fd_low2_u, fd_low0_u is op8=0xf9; fp6=0x3d & fsm1_hi=1 & fsm0_hi=1; fd_low2_u & fd_low0_u { fd_low0_u = fd_low0_u f/ fd_low2_u; }
+:FCMP IMM32, FLn2 is op8=0xfe; fp6=0x0d & fsm3_hi=0 & fsm2_hi=1; op4l=0 & FLn2; IMM32 { local value:4=IMM32; fp_compare(value, FLn2); }
+:FCMP IMM32, FUn2 is op8=0xfe; fp6=0x0d & fsm3_hi=1 & fsm2_hi=1; op4l=0 & FUn2; IMM32 { local value:4=IMM32; fp_compare(value, FUn2); }
+:FADD FLn2, FLn0, fsn1_low_l is op8=0xfb; op8=0x60; FLn2 & FLn0; fsn1_low_l & fsn1_hi=0 & fsn2_hi=0 & fsn3_hi=0 & fsacc_hi=0 { fsn1_low_l = FLn2 f+ FLn0; }
+:FSUB FLn2, FLn0, fsn1_low_l is op8=0xfb; op8=0x64; FLn2 & FLn0; fsn1_low_l & fsn1_hi=0 & fsn2_hi=0 & fsn3_hi=0 & fsacc_hi=0 { fsn1_low_l = FLn2 f- FLn0; }
+:FMUL FLn2, FLn0, fsn1_low_l is op8=0xfb; op8=0x70; FLn2 & FLn0; fsn1_low_l & fsn1_hi=0 & fsn2_hi=0 & fsn3_hi=0 & fsacc_hi=0 { fsn1_low_l = FLn2 f* FLn0; }
+:FDIV FLn2, FLn0, fsn1_low_l is op8=0xfb; op8=0x74; FLn2 & FLn0; fsn1_low_l & fsn1_hi=0 & fsn2_hi=0 & fsn3_hi=0 & fsacc_hi=0 { fsn1_low_l = FLn2 f/ FLn0; }
+:FADD fd_low2_l, fd_low0_l, fd_tail_l is op8=0xfb; op8=0xe0; fd_low2_l & fd_low0_l; fd_tail_l & fsn1_hi=0 & fsn2_hi=0 & fsn3_hi=0 & fsacc_hi=0 { fd_tail_l = fd_low2_l f+ fd_low0_l; }
+:FSUB fd_low2_l, fd_low0_l, fd_tail_l is op8=0xfb; op8=0xe4; fd_low2_l & fd_low0_l; fd_tail_l & fsn1_hi=0 & fsn2_hi=0 & fsn3_hi=0 & fsacc_hi=0 { fd_tail_l = fd_low2_l f- fd_low0_l; }
+:FMUL fd_low2_l, fd_low0_l, fd_tail_l is op8=0xfb; op8=0xf0; fd_low2_l & fd_low0_l; fd_tail_l & fsn1_hi=0 & fsn2_hi=0 & fsn3_hi=0 & fsacc_hi=0 { fd_tail_l = fd_low2_l f* fd_low0_l; }
+:FDIV fd_low2_l, fd_low0_l, fd_tail_l is op8=0xfb; op8=0xf4; fd_low2_l & fd_low0_l; fd_tail_l & fsn1_hi=0 & fsn2_hi=0 & fsn3_hi=0 & fsacc_hi=0 { fd_tail_l = fd_low2_l f/ fd_low0_l; }
+:FADD FLn2, FLn0, fsn1_low_u is op8=0xfb; op8=0x60; FLn2 & FLn0; fsn1_low_u & fsn1_hi=1 & fsn2_hi=0 & fsn3_hi=0 & fsacc_hi=0 { fsn1_low_u = FLn2 f+ FLn0; }
+:FSUB FLn2, FLn0, fsn1_low_u is op8=0xfb; op8=0x64; FLn2 & FLn0; fsn1_low_u & fsn1_hi=1 & fsn2_hi=0 & fsn3_hi=0 & fsacc_hi=0 { fsn1_low_u = FLn2 f- FLn0; }
+:FMUL FLn2, FLn0, fsn1_low_u is op8=0xfb; op8=0x70; FLn2 & FLn0; fsn1_low_u & fsn1_hi=1 & fsn2_hi=0 & fsn3_hi=0 & fsacc_hi=0 { fsn1_low_u = FLn2 f* FLn0; }
+:FDIV FLn2, FLn0, fsn1_low_u is op8=0xfb; op8=0x74; FLn2 & FLn0; fsn1_low_u & fsn1_hi=1 & fsn2_hi=0 & fsn3_hi=0 & fsacc_hi=0 { fsn1_low_u = FLn2 f/ FLn0; }
+:FADD fd_low2_l, fd_low0_l, fd_tail_u is op8=0xfb; op8=0xe0; fd_low2_l & fd_low0_l; fd_tail_u & fsn1_hi=1 & fsn2_hi=0 & fsn3_hi=0 & fsacc_hi=0 { fd_tail_u = fd_low2_l f+ fd_low0_l; }
+:FSUB fd_low2_l, fd_low0_l, fd_tail_u is op8=0xfb; op8=0xe4; fd_low2_l & fd_low0_l; fd_tail_u & fsn1_hi=1 & fsn2_hi=0 & fsn3_hi=0 & fsacc_hi=0 { fd_tail_u = fd_low2_l f- fd_low0_l; }
+:FMUL fd_low2_l, fd_low0_l, fd_tail_u is op8=0xfb; op8=0xf0; fd_low2_l & fd_low0_l; fd_tail_u & fsn1_hi=1 & fsn2_hi=0 & fsn3_hi=0 & fsacc_hi=0 { fd_tail_u = fd_low2_l f* fd_low0_l; }
+:FDIV fd_low2_l, fd_low0_l, fd_tail_u is op8=0xfb; op8=0xf4; fd_low2_l & fd_low0_l; fd_tail_u & fsn1_hi=1 & fsn2_hi=0 & fsn3_hi=0 & fsacc_hi=0 { fd_tail_u = fd_low2_l f/ fd_low0_l; }
+:FADD FLn2, FUn0, fsn1_low_l is op8=0xfb; op8=0x60; FLn2 & FUn0; fsn1_low_l & fsn1_hi=0 & fsn2_hi=1 & fsn3_hi=0 & fsacc_hi=0 { fsn1_low_l = FLn2 f+ FUn0; }
+:FSUB FLn2, FUn0, fsn1_low_l is op8=0xfb; op8=0x64; FLn2 & FUn0; fsn1_low_l & fsn1_hi=0 & fsn2_hi=1 & fsn3_hi=0 & fsacc_hi=0 { fsn1_low_l = FLn2 f- FUn0; }
+:FMUL FLn2, FUn0, fsn1_low_l is op8=0xfb; op8=0x70; FLn2 & FUn0; fsn1_low_l & fsn1_hi=0 & fsn2_hi=1 & fsn3_hi=0 & fsacc_hi=0 { fsn1_low_l = FLn2 f* FUn0; }
+:FDIV FLn2, FUn0, fsn1_low_l is op8=0xfb; op8=0x74; FLn2 & FUn0; fsn1_low_l & fsn1_hi=0 & fsn2_hi=1 & fsn3_hi=0 & fsacc_hi=0 { fsn1_low_l = FLn2 f/ FUn0; }
+:FADD fd_low2_l, fd_low0_u, fd_tail_l is op8=0xfb; op8=0xe0; fd_low2_l & fd_low0_u; fd_tail_l & fsn1_hi=0 & fsn2_hi=1 & fsn3_hi=0 & fsacc_hi=0 { fd_tail_l = fd_low2_l f+ fd_low0_u; }
+:FSUB fd_low2_l, fd_low0_u, fd_tail_l is op8=0xfb; op8=0xe4; fd_low2_l & fd_low0_u; fd_tail_l & fsn1_hi=0 & fsn2_hi=1 & fsn3_hi=0 & fsacc_hi=0 { fd_tail_l = fd_low2_l f- fd_low0_u; }
+:FMUL fd_low2_l, fd_low0_u, fd_tail_l is op8=0xfb; op8=0xf0; fd_low2_l & fd_low0_u; fd_tail_l & fsn1_hi=0 & fsn2_hi=1 & fsn3_hi=0 & fsacc_hi=0 { fd_tail_l = fd_low2_l f* fd_low0_u; }
+:FDIV fd_low2_l, fd_low0_u, fd_tail_l is op8=0xfb; op8=0xf4; fd_low2_l & fd_low0_u; fd_tail_l & fsn1_hi=0 & fsn2_hi=1 & fsn3_hi=0 & fsacc_hi=0 { fd_tail_l = fd_low2_l f/ fd_low0_u; }
+:FADD FLn2, FUn0, fsn1_low_u is op8=0xfb; op8=0x60; FLn2 & FUn0; fsn1_low_u & fsn1_hi=1 & fsn2_hi=1 & fsn3_hi=0 & fsacc_hi=0 { fsn1_low_u = FLn2 f+ FUn0; }
+:FSUB FLn2, FUn0, fsn1_low_u is op8=0xfb; op8=0x64; FLn2 & FUn0; fsn1_low_u & fsn1_hi=1 & fsn2_hi=1 & fsn3_hi=0 & fsacc_hi=0 { fsn1_low_u = FLn2 f- FUn0; }
+:FMUL FLn2, FUn0, fsn1_low_u is op8=0xfb; op8=0x70; FLn2 & FUn0; fsn1_low_u & fsn1_hi=1 & fsn2_hi=1 & fsn3_hi=0 & fsacc_hi=0 { fsn1_low_u = FLn2 f* FUn0; }
+:FDIV FLn2, FUn0, fsn1_low_u is op8=0xfb; op8=0x74; FLn2 & FUn0; fsn1_low_u & fsn1_hi=1 & fsn2_hi=1 & fsn3_hi=0 & fsacc_hi=0 { fsn1_low_u = FLn2 f/ FUn0; }
+:FADD fd_low2_l, fd_low0_u, fd_tail_u is op8=0xfb; op8=0xe0; fd_low2_l & fd_low0_u; fd_tail_u & fsn1_hi=1 & fsn2_hi=1 & fsn3_hi=0 & fsacc_hi=0 { fd_tail_u = fd_low2_l f+ fd_low0_u; }
+:FSUB fd_low2_l, fd_low0_u, fd_tail_u is op8=0xfb; op8=0xe4; fd_low2_l & fd_low0_u; fd_tail_u & fsn1_hi=1 & fsn2_hi=1 & fsn3_hi=0 & fsacc_hi=0 { fd_tail_u = fd_low2_l f- fd_low0_u; }
+:FMUL fd_low2_l, fd_low0_u, fd_tail_u is op8=0xfb; op8=0xf0; fd_low2_l & fd_low0_u; fd_tail_u & fsn1_hi=1 & fsn2_hi=1 & fsn3_hi=0 & fsacc_hi=0 { fd_tail_u = fd_low2_l f* fd_low0_u; }
+:FDIV fd_low2_l, fd_low0_u, fd_tail_u is op8=0xfb; op8=0xf4; fd_low2_l & fd_low0_u; fd_tail_u & fsn1_hi=1 & fsn2_hi=1 & fsn3_hi=0 & fsacc_hi=0 { fd_tail_u = fd_low2_l f/ fd_low0_u; }
+:FADD FUn2, FLn0, fsn1_low_l is op8=0xfb; op8=0x60; FUn2 & FLn0; fsn1_low_l & fsn1_hi=0 & fsn2_hi=0 & fsn3_hi=1 & fsacc_hi=0 { fsn1_low_l = FUn2 f+ FLn0; }
+:FSUB FUn2, FLn0, fsn1_low_l is op8=0xfb; op8=0x64; FUn2 & FLn0; fsn1_low_l & fsn1_hi=0 & fsn2_hi=0 & fsn3_hi=1 & fsacc_hi=0 { fsn1_low_l = FUn2 f- FLn0; }
+:FMUL FUn2, FLn0, fsn1_low_l is op8=0xfb; op8=0x70; FUn2 & FLn0; fsn1_low_l & fsn1_hi=0 & fsn2_hi=0 & fsn3_hi=1 & fsacc_hi=0 { fsn1_low_l = FUn2 f* FLn0; }
+:FDIV FUn2, FLn0, fsn1_low_l is op8=0xfb; op8=0x74; FUn2 & FLn0; fsn1_low_l & fsn1_hi=0 & fsn2_hi=0 & fsn3_hi=1 & fsacc_hi=0 { fsn1_low_l = FUn2 f/ FLn0; }
+:FADD fd_low2_u, fd_low0_l, fd_tail_l is op8=0xfb; op8=0xe0; fd_low2_u & fd_low0_l; fd_tail_l & fsn1_hi=0 & fsn2_hi=0 & fsn3_hi=1 & fsacc_hi=0 { fd_tail_l = fd_low2_u f+ fd_low0_l; }
+:FSUB fd_low2_u, fd_low0_l, fd_tail_l is op8=0xfb; op8=0xe4; fd_low2_u & fd_low0_l; fd_tail_l & fsn1_hi=0 & fsn2_hi=0 & fsn3_hi=1 & fsacc_hi=0 { fd_tail_l = fd_low2_u f- fd_low0_l; }
+:FMUL fd_low2_u, fd_low0_l, fd_tail_l is op8=0xfb; op8=0xf0; fd_low2_u & fd_low0_l; fd_tail_l & fsn1_hi=0 & fsn2_hi=0 & fsn3_hi=1 & fsacc_hi=0 { fd_tail_l = fd_low2_u f* fd_low0_l; }
+:FDIV fd_low2_u, fd_low0_l, fd_tail_l is op8=0xfb; op8=0xf4; fd_low2_u & fd_low0_l; fd_tail_l & fsn1_hi=0 & fsn2_hi=0 & fsn3_hi=1 & fsacc_hi=0 { fd_tail_l = fd_low2_u f/ fd_low0_l; }
+:FADD FUn2, FLn0, fsn1_low_u is op8=0xfb; op8=0x60; FUn2 & FLn0; fsn1_low_u & fsn1_hi=1 & fsn2_hi=0 & fsn3_hi=1 & fsacc_hi=0 { fsn1_low_u = FUn2 f+ FLn0; }
+:FSUB FUn2, FLn0, fsn1_low_u is op8=0xfb; op8=0x64; FUn2 & FLn0; fsn1_low_u & fsn1_hi=1 & fsn2_hi=0 & fsn3_hi=1 & fsacc_hi=0 { fsn1_low_u = FUn2 f- FLn0; }
+:FMUL FUn2, FLn0, fsn1_low_u is op8=0xfb; op8=0x70; FUn2 & FLn0; fsn1_low_u & fsn1_hi=1 & fsn2_hi=0 & fsn3_hi=1 & fsacc_hi=0 { fsn1_low_u = FUn2 f* FLn0; }
+:FDIV FUn2, FLn0, fsn1_low_u is op8=0xfb; op8=0x74; FUn2 & FLn0; fsn1_low_u & fsn1_hi=1 & fsn2_hi=0 & fsn3_hi=1 & fsacc_hi=0 { fsn1_low_u = FUn2 f/ FLn0; }
+:FADD fd_low2_u, fd_low0_l, fd_tail_u is op8=0xfb; op8=0xe0; fd_low2_u & fd_low0_l; fd_tail_u & fsn1_hi=1 & fsn2_hi=0 & fsn3_hi=1 & fsacc_hi=0 { fd_tail_u = fd_low2_u f+ fd_low0_l; }
+:FSUB fd_low2_u, fd_low0_l, fd_tail_u is op8=0xfb; op8=0xe4; fd_low2_u & fd_low0_l; fd_tail_u & fsn1_hi=1 & fsn2_hi=0 & fsn3_hi=1 & fsacc_hi=0 { fd_tail_u = fd_low2_u f- fd_low0_l; }
+:FMUL fd_low2_u, fd_low0_l, fd_tail_u is op8=0xfb; op8=0xf0; fd_low2_u & fd_low0_l; fd_tail_u & fsn1_hi=1 & fsn2_hi=0 & fsn3_hi=1 & fsacc_hi=0 { fd_tail_u = fd_low2_u f* fd_low0_l; }
+:FDIV fd_low2_u, fd_low0_l, fd_tail_u is op8=0xfb; op8=0xf4; fd_low2_u & fd_low0_l; fd_tail_u & fsn1_hi=1 & fsn2_hi=0 & fsn3_hi=1 & fsacc_hi=0 { fd_tail_u = fd_low2_u f/ fd_low0_l; }
+:FADD FUn2, FUn0, fsn1_low_l is op8=0xfb; op8=0x60; FUn2 & FUn0; fsn1_low_l & fsn1_hi=0 & fsn2_hi=1 & fsn3_hi=1 & fsacc_hi=0 { fsn1_low_l = FUn2 f+ FUn0; }
+:FSUB FUn2, FUn0, fsn1_low_l is op8=0xfb; op8=0x64; FUn2 & FUn0; fsn1_low_l & fsn1_hi=0 & fsn2_hi=1 & fsn3_hi=1 & fsacc_hi=0 { fsn1_low_l = FUn2 f- FUn0; }
+:FMUL FUn2, FUn0, fsn1_low_l is op8=0xfb; op8=0x70; FUn2 & FUn0; fsn1_low_l & fsn1_hi=0 & fsn2_hi=1 & fsn3_hi=1 & fsacc_hi=0 { fsn1_low_l = FUn2 f* FUn0; }
+:FDIV FUn2, FUn0, fsn1_low_l is op8=0xfb; op8=0x74; FUn2 & FUn0; fsn1_low_l & fsn1_hi=0 & fsn2_hi=1 & fsn3_hi=1 & fsacc_hi=0 { fsn1_low_l = FUn2 f/ FUn0; }
+:FADD fd_low2_u, fd_low0_u, fd_tail_l is op8=0xfb; op8=0xe0; fd_low2_u & fd_low0_u; fd_tail_l & fsn1_hi=0 & fsn2_hi=1 & fsn3_hi=1 & fsacc_hi=0 { fd_tail_l = fd_low2_u f+ fd_low0_u; }
+:FSUB fd_low2_u, fd_low0_u, fd_tail_l is op8=0xfb; op8=0xe4; fd_low2_u & fd_low0_u; fd_tail_l & fsn1_hi=0 & fsn2_hi=1 & fsn3_hi=1 & fsacc_hi=0 { fd_tail_l = fd_low2_u f- fd_low0_u; }
+:FMUL fd_low2_u, fd_low0_u, fd_tail_l is op8=0xfb; op8=0xf0; fd_low2_u & fd_low0_u; fd_tail_l & fsn1_hi=0 & fsn2_hi=1 & fsn3_hi=1 & fsacc_hi=0 { fd_tail_l = fd_low2_u f* fd_low0_u; }
+:FDIV fd_low2_u, fd_low0_u, fd_tail_l is op8=0xfb; op8=0xf4; fd_low2_u & fd_low0_u; fd_tail_l & fsn1_hi=0 & fsn2_hi=1 & fsn3_hi=1 & fsacc_hi=0 { fd_tail_l = fd_low2_u f/ fd_low0_u; }
+:FADD FUn2, FUn0, fsn1_low_u is op8=0xfb; op8=0x60; FUn2 & FUn0; fsn1_low_u & fsn1_hi=1 & fsn2_hi=1 & fsn3_hi=1 & fsacc_hi=0 { fsn1_low_u = FUn2 f+ FUn0; }
+:FSUB FUn2, FUn0, fsn1_low_u is op8=0xfb; op8=0x64; FUn2 & FUn0; fsn1_low_u & fsn1_hi=1 & fsn2_hi=1 & fsn3_hi=1 & fsacc_hi=0 { fsn1_low_u = FUn2 f- FUn0; }
+:FMUL FUn2, FUn0, fsn1_low_u is op8=0xfb; op8=0x70; FUn2 & FUn0; fsn1_low_u & fsn1_hi=1 & fsn2_hi=1 & fsn3_hi=1 & fsacc_hi=0 { fsn1_low_u = FUn2 f* FUn0; }
+:FDIV FUn2, FUn0, fsn1_low_u is op8=0xfb; op8=0x74; FUn2 & FUn0; fsn1_low_u & fsn1_hi=1 & fsn2_hi=1 & fsn3_hi=1 & fsacc_hi=0 { fsn1_low_u = FUn2 f/ FUn0; }
+:FADD fd_low2_u, fd_low0_u, fd_tail_u is op8=0xfb; op8=0xe0; fd_low2_u & fd_low0_u; fd_tail_u & fsn1_hi=1 & fsn2_hi=1 & fsn3_hi=1 & fsacc_hi=0 { fd_tail_u = fd_low2_u f+ fd_low0_u; }
+:FSUB fd_low2_u, fd_low0_u, fd_tail_u is op8=0xfb; op8=0xe4; fd_low2_u & fd_low0_u; fd_tail_u & fsn1_hi=1 & fsn2_hi=1 & fsn3_hi=1 & fsacc_hi=0 { fd_tail_u = fd_low2_u f- fd_low0_u; }
+:FMUL fd_low2_u, fd_low0_u, fd_tail_u is op8=0xfb; op8=0xf0; fd_low2_u & fd_low0_u; fd_tail_u & fsn1_hi=1 & fsn2_hi=1 & fsn3_hi=1 & fsacc_hi=0 { fd_tail_u = fd_low2_u f* fd_low0_u; }
+:FDIV fd_low2_u, fd_low0_u, fd_tail_u is op8=0xfb; op8=0xf4; fd_low2_u & fd_low0_u; fd_tail_u & fsn1_hi=1 & fsn2_hi=1 & fsn3_hi=1 & fsacc_hi=0 { fd_tail_u = fd_low2_u f/ fd_low0_u; }
+:FADD IMM32, FLn2, FLn0 is op8=0xfe; fp6=0x18 & fsm3_hi=0 & fsm2_hi=0; FLn2 & FLn0; IMM32 { local value:4=IMM32; FLn0 = value f+ FLn2; }
+:FSUB IMM32, FLn2, FLn0 is op8=0xfe; fp6=0x19 & fsm3_hi=0 & fsm2_hi=0; FLn2 & FLn0; IMM32 { local value:4=IMM32; FLn0 = value f- FLn2; }
+:FMUL IMM32, FLn2, FLn0 is op8=0xfe; fp6=0x1c & fsm3_hi=0 & fsm2_hi=0; FLn2 & FLn0; IMM32 { local value:4=IMM32; FLn0 = value f* FLn2; }
+:FDIV IMM32, FLn2, FLn0 is op8=0xfe; fp6=0x1d & fsm3_hi=0 & fsm2_hi=0; FLn2 & FLn0; IMM32 { local value:4=IMM32; FLn0 = value f/ FLn2; }
+:FADD IMM32, FLn2, FUn0 is op8=0xfe; fp6=0x18 & fsm3_hi=0 & fsm2_hi=1; FLn2 & FUn0; IMM32 { local value:4=IMM32; FUn0 = value f+ FLn2; }
+:FSUB IMM32, FLn2, FUn0 is op8=0xfe; fp6=0x19 & fsm3_hi=0 & fsm2_hi=1; FLn2 & FUn0; IMM32 { local value:4=IMM32; FUn0 = value f- FLn2; }
+:FMUL IMM32, FLn2, FUn0 is op8=0xfe; fp6=0x1c & fsm3_hi=0 & fsm2_hi=1; FLn2 & FUn0; IMM32 { local value:4=IMM32; FUn0 = value f* FLn2; }
+:FDIV IMM32, FLn2, FUn0 is op8=0xfe; fp6=0x1d & fsm3_hi=0 & fsm2_hi=1; FLn2 & FUn0; IMM32 { local value:4=IMM32; FUn0 = value f/ FLn2; }
+:FADD IMM32, FUn2, FLn0 is op8=0xfe; fp6=0x18 & fsm3_hi=1 & fsm2_hi=0; FUn2 & FLn0; IMM32 { local value:4=IMM32; FLn0 = value f+ FUn2; }
+:FSUB IMM32, FUn2, FLn0 is op8=0xfe; fp6=0x19 & fsm3_hi=1 & fsm2_hi=0; FUn2 & FLn0; IMM32 { local value:4=IMM32; FLn0 = value f- FUn2; }
+:FMUL IMM32, FUn2, FLn0 is op8=0xfe; fp6=0x1c & fsm3_hi=1 & fsm2_hi=0; FUn2 & FLn0; IMM32 { local value:4=IMM32; FLn0 = value f* FUn2; }
+:FDIV IMM32, FUn2, FLn0 is op8=0xfe; fp6=0x1d & fsm3_hi=1 & fsm2_hi=0; FUn2 & FLn0; IMM32 { local value:4=IMM32; FLn0 = value f/ FUn2; }
+:FADD IMM32, FUn2, FUn0 is op8=0xfe; fp6=0x18 & fsm3_hi=1 & fsm2_hi=1; FUn2 & FUn0; IMM32 { local value:4=IMM32; FUn0 = value f+ FUn2; }
+:FSUB IMM32, FUn2, FUn0 is op8=0xfe; fp6=0x19 & fsm3_hi=1 & fsm2_hi=1; FUn2 & FUn0; IMM32 { local value:4=IMM32; FUn0 = value f- FUn2; }
+:FMUL IMM32, FUn2, FUn0 is op8=0xfe; fp6=0x1c & fsm3_hi=1 & fsm2_hi=1; FUn2 & FUn0; IMM32 { local value:4=IMM32; FUn0 = value f* FUn2; }
+:FDIV IMM32, FUn2, FUn0 is op8=0xfe; fp6=0x1d & fsm3_hi=1 & fsm2_hi=1; FUn2 & FUn0; IMM32 { local value:4=IMM32; FUn0 = value f/ FUn2; }
+:FMADD FLn2, FLn0, fsn1_low_l, fsacc_l is op8=0xfb; fp6=0x20 & fsacc_l; FLn2 & FLn0; fsn1_low_l & fsn1_hi=0 & fsn2_hi=0 & fsn3_hi=0 & fsacc_hi=0 { fsacc_l = (FLn2 f* FLn0) f+ fsn1_low_l; }
+:FMSUB FLn2, FLn0, fsn1_low_l, fsacc_l is op8=0xfb; fp6=0x21 & fsacc_l; FLn2 & FLn0; fsn1_low_l & fsn1_hi=0 & fsn2_hi=0 & fsn3_hi=0 & fsacc_hi=0 { fsacc_l = (FLn2 f* FLn0) f- fsn1_low_l; }
+:FNMADD FLn2, FLn0, fsn1_low_l, fsacc_l is op8=0xfb; fp6=0x24 & fsacc_l; FLn2 & FLn0; fsn1_low_l & fsn1_hi=0 & fsn2_hi=0 & fsn3_hi=0 & fsacc_hi=0 { fsacc_l = f- ((FLn2 f* FLn0) f+ fsn1_low_l); }
+:FNMSUB FLn2, FLn0, fsn1_low_l, fsacc_l is op8=0xfb; fp6=0x25 & fsacc_l; FLn2 & FLn0; fsn1_low_l & fsn1_hi=0 & fsn2_hi=0 & fsn3_hi=0 & fsacc_hi=0 { fsacc_l = f- ((FLn2 f* FLn0) f- fsn1_low_l); }
+:FMADD FLn2, FLn0, fsn1_low_u, fsacc_l is op8=0xfb; fp6=0x20 & fsacc_l; FLn2 & FLn0; fsn1_low_u & fsn1_hi=1 & fsn2_hi=0 & fsn3_hi=0 & fsacc_hi=0 { fsacc_l = (FLn2 f* FLn0) f+ fsn1_low_u; }
+:FMSUB FLn2, FLn0, fsn1_low_u, fsacc_l is op8=0xfb; fp6=0x21 & fsacc_l; FLn2 & FLn0; fsn1_low_u & fsn1_hi=1 & fsn2_hi=0 & fsn3_hi=0 & fsacc_hi=0 { fsacc_l = (FLn2 f* FLn0) f- fsn1_low_u; }
+:FNMADD FLn2, FLn0, fsn1_low_u, fsacc_l is op8=0xfb; fp6=0x24 & fsacc_l; FLn2 & FLn0; fsn1_low_u & fsn1_hi=1 & fsn2_hi=0 & fsn3_hi=0 & fsacc_hi=0 { fsacc_l = f- ((FLn2 f* FLn0) f+ fsn1_low_u); }
+:FNMSUB FLn2, FLn0, fsn1_low_u, fsacc_l is op8=0xfb; fp6=0x25 & fsacc_l; FLn2 & FLn0; fsn1_low_u & fsn1_hi=1 & fsn2_hi=0 & fsn3_hi=0 & fsacc_hi=0 { fsacc_l = f- ((FLn2 f* FLn0) f- fsn1_low_u); }
+:FMADD FLn2, FUn0, fsn1_low_l, fsacc_l is op8=0xfb; fp6=0x20 & fsacc_l; FLn2 & FUn0; fsn1_low_l & fsn1_hi=0 & fsn2_hi=1 & fsn3_hi=0 & fsacc_hi=0 { fsacc_l = (FLn2 f* FUn0) f+ fsn1_low_l; }
+:FMSUB FLn2, FUn0, fsn1_low_l, fsacc_l is op8=0xfb; fp6=0x21 & fsacc_l; FLn2 & FUn0; fsn1_low_l & fsn1_hi=0 & fsn2_hi=1 & fsn3_hi=0 & fsacc_hi=0 { fsacc_l = (FLn2 f* FUn0) f- fsn1_low_l; }
+:FNMADD FLn2, FUn0, fsn1_low_l, fsacc_l is op8=0xfb; fp6=0x24 & fsacc_l; FLn2 & FUn0; fsn1_low_l & fsn1_hi=0 & fsn2_hi=1 & fsn3_hi=0 & fsacc_hi=0 { fsacc_l = f- ((FLn2 f* FUn0) f+ fsn1_low_l); }
+:FNMSUB FLn2, FUn0, fsn1_low_l, fsacc_l is op8=0xfb; fp6=0x25 & fsacc_l; FLn2 & FUn0; fsn1_low_l & fsn1_hi=0 & fsn2_hi=1 & fsn3_hi=0 & fsacc_hi=0 { fsacc_l = f- ((FLn2 f* FUn0) f- fsn1_low_l); }
+:FMADD FLn2, FUn0, fsn1_low_u, fsacc_l is op8=0xfb; fp6=0x20 & fsacc_l; FLn2 & FUn0; fsn1_low_u & fsn1_hi=1 & fsn2_hi=1 & fsn3_hi=0 & fsacc_hi=0 { fsacc_l = (FLn2 f* FUn0) f+ fsn1_low_u; }
+:FMSUB FLn2, FUn0, fsn1_low_u, fsacc_l is op8=0xfb; fp6=0x21 & fsacc_l; FLn2 & FUn0; fsn1_low_u & fsn1_hi=1 & fsn2_hi=1 & fsn3_hi=0 & fsacc_hi=0 { fsacc_l = (FLn2 f* FUn0) f- fsn1_low_u; }
+:FNMADD FLn2, FUn0, fsn1_low_u, fsacc_l is op8=0xfb; fp6=0x24 & fsacc_l; FLn2 & FUn0; fsn1_low_u & fsn1_hi=1 & fsn2_hi=1 & fsn3_hi=0 & fsacc_hi=0 { fsacc_l = f- ((FLn2 f* FUn0) f+ fsn1_low_u); }
+:FNMSUB FLn2, FUn0, fsn1_low_u, fsacc_l is op8=0xfb; fp6=0x25 & fsacc_l; FLn2 & FUn0; fsn1_low_u & fsn1_hi=1 & fsn2_hi=1 & fsn3_hi=0 & fsacc_hi=0 { fsacc_l = f- ((FLn2 f* FUn0) f- fsn1_low_u); }
+:FMADD FUn2, FLn0, fsn1_low_l, fsacc_l is op8=0xfb; fp6=0x20 & fsacc_l; FUn2 & FLn0; fsn1_low_l & fsn1_hi=0 & fsn2_hi=0 & fsn3_hi=1 & fsacc_hi=0 { fsacc_l = (FUn2 f* FLn0) f+ fsn1_low_l; }
+:FMSUB FUn2, FLn0, fsn1_low_l, fsacc_l is op8=0xfb; fp6=0x21 & fsacc_l; FUn2 & FLn0; fsn1_low_l & fsn1_hi=0 & fsn2_hi=0 & fsn3_hi=1 & fsacc_hi=0 { fsacc_l = (FUn2 f* FLn0) f- fsn1_low_l; }
+:FNMADD FUn2, FLn0, fsn1_low_l, fsacc_l is op8=0xfb; fp6=0x24 & fsacc_l; FUn2 & FLn0; fsn1_low_l & fsn1_hi=0 & fsn2_hi=0 & fsn3_hi=1 & fsacc_hi=0 { fsacc_l = f- ((FUn2 f* FLn0) f+ fsn1_low_l); }
+:FNMSUB FUn2, FLn0, fsn1_low_l, fsacc_l is op8=0xfb; fp6=0x25 & fsacc_l; FUn2 & FLn0; fsn1_low_l & fsn1_hi=0 & fsn2_hi=0 & fsn3_hi=1 & fsacc_hi=0 { fsacc_l = f- ((FUn2 f* FLn0) f- fsn1_low_l); }
+:FMADD FUn2, FLn0, fsn1_low_u, fsacc_l is op8=0xfb; fp6=0x20 & fsacc_l; FUn2 & FLn0; fsn1_low_u & fsn1_hi=1 & fsn2_hi=0 & fsn3_hi=1 & fsacc_hi=0 { fsacc_l = (FUn2 f* FLn0) f+ fsn1_low_u; }
+:FMSUB FUn2, FLn0, fsn1_low_u, fsacc_l is op8=0xfb; fp6=0x21 & fsacc_l; FUn2 & FLn0; fsn1_low_u & fsn1_hi=1 & fsn2_hi=0 & fsn3_hi=1 & fsacc_hi=0 { fsacc_l = (FUn2 f* FLn0) f- fsn1_low_u; }
+:FNMADD FUn2, FLn0, fsn1_low_u, fsacc_l is op8=0xfb; fp6=0x24 & fsacc_l; FUn2 & FLn0; fsn1_low_u & fsn1_hi=1 & fsn2_hi=0 & fsn3_hi=1 & fsacc_hi=0 { fsacc_l = f- ((FUn2 f* FLn0) f+ fsn1_low_u); }
+:FNMSUB FUn2, FLn0, fsn1_low_u, fsacc_l is op8=0xfb; fp6=0x25 & fsacc_l; FUn2 & FLn0; fsn1_low_u & fsn1_hi=1 & fsn2_hi=0 & fsn3_hi=1 & fsacc_hi=0 { fsacc_l = f- ((FUn2 f* FLn0) f- fsn1_low_u); }
+:FMADD FUn2, FUn0, fsn1_low_l, fsacc_l is op8=0xfb; fp6=0x20 & fsacc_l; FUn2 & FUn0; fsn1_low_l & fsn1_hi=0 & fsn2_hi=1 & fsn3_hi=1 & fsacc_hi=0 { fsacc_l = (FUn2 f* FUn0) f+ fsn1_low_l; }
+:FMSUB FUn2, FUn0, fsn1_low_l, fsacc_l is op8=0xfb; fp6=0x21 & fsacc_l; FUn2 & FUn0; fsn1_low_l & fsn1_hi=0 & fsn2_hi=1 & fsn3_hi=1 & fsacc_hi=0 { fsacc_l = (FUn2 f* FUn0) f- fsn1_low_l; }
+:FNMADD FUn2, FUn0, fsn1_low_l, fsacc_l is op8=0xfb; fp6=0x24 & fsacc_l; FUn2 & FUn0; fsn1_low_l & fsn1_hi=0 & fsn2_hi=1 & fsn3_hi=1 & fsacc_hi=0 { fsacc_l = f- ((FUn2 f* FUn0) f+ fsn1_low_l); }
+:FNMSUB FUn2, FUn0, fsn1_low_l, fsacc_l is op8=0xfb; fp6=0x25 & fsacc_l; FUn2 & FUn0; fsn1_low_l & fsn1_hi=0 & fsn2_hi=1 & fsn3_hi=1 & fsacc_hi=0 { fsacc_l = f- ((FUn2 f* FUn0) f- fsn1_low_l); }
+:FMADD FUn2, FUn0, fsn1_low_u, fsacc_l is op8=0xfb; fp6=0x20 & fsacc_l; FUn2 & FUn0; fsn1_low_u & fsn1_hi=1 & fsn2_hi=1 & fsn3_hi=1 & fsacc_hi=0 { fsacc_l = (FUn2 f* FUn0) f+ fsn1_low_u; }
+:FMSUB FUn2, FUn0, fsn1_low_u, fsacc_l is op8=0xfb; fp6=0x21 & fsacc_l; FUn2 & FUn0; fsn1_low_u & fsn1_hi=1 & fsn2_hi=1 & fsn3_hi=1 & fsacc_hi=0 { fsacc_l = (FUn2 f* FUn0) f- fsn1_low_u; }
+:FNMADD FUn2, FUn0, fsn1_low_u, fsacc_l is op8=0xfb; fp6=0x24 & fsacc_l; FUn2 & FUn0; fsn1_low_u & fsn1_hi=1 & fsn2_hi=1 & fsn3_hi=1 & fsacc_hi=0 { fsacc_l = f- ((FUn2 f* FUn0) f+ fsn1_low_u); }
+:FNMSUB FUn2, FUn0, fsn1_low_u, fsacc_l is op8=0xfb; fp6=0x25 & fsacc_l; FUn2 & FUn0; fsn1_low_u & fsn1_hi=1 & fsn2_hi=1 & fsn3_hi=1 & fsacc_hi=0 { fsacc_l = f- ((FUn2 f* FUn0) f- fsn1_low_u); }
+:FMADD FLn2, FLn0, fsn1_low_l, fsacc_u is op8=0xfb; fp6=0x20 & fsacc_u; FLn2 & FLn0; fsn1_low_l & fsn1_hi=0 & fsn2_hi=0 & fsn3_hi=0 & fsacc_hi=1 { fsacc_u = (FLn2 f* FLn0) f+ fsn1_low_l; }
+:FMSUB FLn2, FLn0, fsn1_low_l, fsacc_u is op8=0xfb; fp6=0x21 & fsacc_u; FLn2 & FLn0; fsn1_low_l & fsn1_hi=0 & fsn2_hi=0 & fsn3_hi=0 & fsacc_hi=1 { fsacc_u = (FLn2 f* FLn0) f- fsn1_low_l; }
+:FNMADD FLn2, FLn0, fsn1_low_l, fsacc_u is op8=0xfb; fp6=0x24 & fsacc_u; FLn2 & FLn0; fsn1_low_l & fsn1_hi=0 & fsn2_hi=0 & fsn3_hi=0 & fsacc_hi=1 { fsacc_u = f- ((FLn2 f* FLn0) f+ fsn1_low_l); }
+:FNMSUB FLn2, FLn0, fsn1_low_l, fsacc_u is op8=0xfb; fp6=0x25 & fsacc_u; FLn2 & FLn0; fsn1_low_l & fsn1_hi=0 & fsn2_hi=0 & fsn3_hi=0 & fsacc_hi=1 { fsacc_u = f- ((FLn2 f* FLn0) f- fsn1_low_l); }
+:FMADD FLn2, FLn0, fsn1_low_u, fsacc_u is op8=0xfb; fp6=0x20 & fsacc_u; FLn2 & FLn0; fsn1_low_u & fsn1_hi=1 & fsn2_hi=0 & fsn3_hi=0 & fsacc_hi=1 { fsacc_u = (FLn2 f* FLn0) f+ fsn1_low_u; }
+:FMSUB FLn2, FLn0, fsn1_low_u, fsacc_u is op8=0xfb; fp6=0x21 & fsacc_u; FLn2 & FLn0; fsn1_low_u & fsn1_hi=1 & fsn2_hi=0 & fsn3_hi=0 & fsacc_hi=1 { fsacc_u = (FLn2 f* FLn0) f- fsn1_low_u; }
+:FNMADD FLn2, FLn0, fsn1_low_u, fsacc_u is op8=0xfb; fp6=0x24 & fsacc_u; FLn2 & FLn0; fsn1_low_u & fsn1_hi=1 & fsn2_hi=0 & fsn3_hi=0 & fsacc_hi=1 { fsacc_u = f- ((FLn2 f* FLn0) f+ fsn1_low_u); }
+:FNMSUB FLn2, FLn0, fsn1_low_u, fsacc_u is op8=0xfb; fp6=0x25 & fsacc_u; FLn2 & FLn0; fsn1_low_u & fsn1_hi=1 & fsn2_hi=0 & fsn3_hi=0 & fsacc_hi=1 { fsacc_u = f- ((FLn2 f* FLn0) f- fsn1_low_u); }
+:FMADD FLn2, FUn0, fsn1_low_l, fsacc_u is op8=0xfb; fp6=0x20 & fsacc_u; FLn2 & FUn0; fsn1_low_l & fsn1_hi=0 & fsn2_hi=1 & fsn3_hi=0 & fsacc_hi=1 { fsacc_u = (FLn2 f* FUn0) f+ fsn1_low_l; }
+:FMSUB FLn2, FUn0, fsn1_low_l, fsacc_u is op8=0xfb; fp6=0x21 & fsacc_u; FLn2 & FUn0; fsn1_low_l & fsn1_hi=0 & fsn2_hi=1 & fsn3_hi=0 & fsacc_hi=1 { fsacc_u = (FLn2 f* FUn0) f- fsn1_low_l; }
+:FNMADD FLn2, FUn0, fsn1_low_l, fsacc_u is op8=0xfb; fp6=0x24 & fsacc_u; FLn2 & FUn0; fsn1_low_l & fsn1_hi=0 & fsn2_hi=1 & fsn3_hi=0 & fsacc_hi=1 { fsacc_u = f- ((FLn2 f* FUn0) f+ fsn1_low_l); }
+:FNMSUB FLn2, FUn0, fsn1_low_l, fsacc_u is op8=0xfb; fp6=0x25 & fsacc_u; FLn2 & FUn0; fsn1_low_l & fsn1_hi=0 & fsn2_hi=1 & fsn3_hi=0 & fsacc_hi=1 { fsacc_u = f- ((FLn2 f* FUn0) f- fsn1_low_l); }
+:FMADD FLn2, FUn0, fsn1_low_u, fsacc_u is op8=0xfb; fp6=0x20 & fsacc_u; FLn2 & FUn0; fsn1_low_u & fsn1_hi=1 & fsn2_hi=1 & fsn3_hi=0 & fsacc_hi=1 { fsacc_u = (FLn2 f* FUn0) f+ fsn1_low_u; }
+:FMSUB FLn2, FUn0, fsn1_low_u, fsacc_u is op8=0xfb; fp6=0x21 & fsacc_u; FLn2 & FUn0; fsn1_low_u & fsn1_hi=1 & fsn2_hi=1 & fsn3_hi=0 & fsacc_hi=1 { fsacc_u = (FLn2 f* FUn0) f- fsn1_low_u; }
+:FNMADD FLn2, FUn0, fsn1_low_u, fsacc_u is op8=0xfb; fp6=0x24 & fsacc_u; FLn2 & FUn0; fsn1_low_u & fsn1_hi=1 & fsn2_hi=1 & fsn3_hi=0 & fsacc_hi=1 { fsacc_u = f- ((FLn2 f* FUn0) f+ fsn1_low_u); }
+:FNMSUB FLn2, FUn0, fsn1_low_u, fsacc_u is op8=0xfb; fp6=0x25 & fsacc_u; FLn2 & FUn0; fsn1_low_u & fsn1_hi=1 & fsn2_hi=1 & fsn3_hi=0 & fsacc_hi=1 { fsacc_u = f- ((FLn2 f* FUn0) f- fsn1_low_u); }
+:FMADD FUn2, FLn0, fsn1_low_l, fsacc_u is op8=0xfb; fp6=0x20 & fsacc_u; FUn2 & FLn0; fsn1_low_l & fsn1_hi=0 & fsn2_hi=0 & fsn3_hi=1 & fsacc_hi=1 { fsacc_u = (FUn2 f* FLn0) f+ fsn1_low_l; }
+:FMSUB FUn2, FLn0, fsn1_low_l, fsacc_u is op8=0xfb; fp6=0x21 & fsacc_u; FUn2 & FLn0; fsn1_low_l & fsn1_hi=0 & fsn2_hi=0 & fsn3_hi=1 & fsacc_hi=1 { fsacc_u = (FUn2 f* FLn0) f- fsn1_low_l; }
+:FNMADD FUn2, FLn0, fsn1_low_l, fsacc_u is op8=0xfb; fp6=0x24 & fsacc_u; FUn2 & FLn0; fsn1_low_l & fsn1_hi=0 & fsn2_hi=0 & fsn3_hi=1 & fsacc_hi=1 { fsacc_u = f- ((FUn2 f* FLn0) f+ fsn1_low_l); }
+:FNMSUB FUn2, FLn0, fsn1_low_l, fsacc_u is op8=0xfb; fp6=0x25 & fsacc_u; FUn2 & FLn0; fsn1_low_l & fsn1_hi=0 & fsn2_hi=0 & fsn3_hi=1 & fsacc_hi=1 { fsacc_u = f- ((FUn2 f* FLn0) f- fsn1_low_l); }
+:FMADD FUn2, FLn0, fsn1_low_u, fsacc_u is op8=0xfb; fp6=0x20 & fsacc_u; FUn2 & FLn0; fsn1_low_u & fsn1_hi=1 & fsn2_hi=0 & fsn3_hi=1 & fsacc_hi=1 { fsacc_u = (FUn2 f* FLn0) f+ fsn1_low_u; }
+:FMSUB FUn2, FLn0, fsn1_low_u, fsacc_u is op8=0xfb; fp6=0x21 & fsacc_u; FUn2 & FLn0; fsn1_low_u & fsn1_hi=1 & fsn2_hi=0 & fsn3_hi=1 & fsacc_hi=1 { fsacc_u = (FUn2 f* FLn0) f- fsn1_low_u; }
+:FNMADD FUn2, FLn0, fsn1_low_u, fsacc_u is op8=0xfb; fp6=0x24 & fsacc_u; FUn2 & FLn0; fsn1_low_u & fsn1_hi=1 & fsn2_hi=0 & fsn3_hi=1 & fsacc_hi=1 { fsacc_u = f- ((FUn2 f* FLn0) f+ fsn1_low_u); }
+:FNMSUB FUn2, FLn0, fsn1_low_u, fsacc_u is op8=0xfb; fp6=0x25 & fsacc_u; FUn2 & FLn0; fsn1_low_u & fsn1_hi=1 & fsn2_hi=0 & fsn3_hi=1 & fsacc_hi=1 { fsacc_u = f- ((FUn2 f* FLn0) f- fsn1_low_u); }
+:FMADD FUn2, FUn0, fsn1_low_l, fsacc_u is op8=0xfb; fp6=0x20 & fsacc_u; FUn2 & FUn0; fsn1_low_l & fsn1_hi=0 & fsn2_hi=1 & fsn3_hi=1 & fsacc_hi=1 { fsacc_u = (FUn2 f* FUn0) f+ fsn1_low_l; }
+:FMSUB FUn2, FUn0, fsn1_low_l, fsacc_u is op8=0xfb; fp6=0x21 & fsacc_u; FUn2 & FUn0; fsn1_low_l & fsn1_hi=0 & fsn2_hi=1 & fsn3_hi=1 & fsacc_hi=1 { fsacc_u = (FUn2 f* FUn0) f- fsn1_low_l; }
+:FNMADD FUn2, FUn0, fsn1_low_l, fsacc_u is op8=0xfb; fp6=0x24 & fsacc_u; FUn2 & FUn0; fsn1_low_l & fsn1_hi=0 & fsn2_hi=1 & fsn3_hi=1 & fsacc_hi=1 { fsacc_u = f- ((FUn2 f* FUn0) f+ fsn1_low_l); }
+:FNMSUB FUn2, FUn0, fsn1_low_l, fsacc_u is op8=0xfb; fp6=0x25 & fsacc_u; FUn2 & FUn0; fsn1_low_l & fsn1_hi=0 & fsn2_hi=1 & fsn3_hi=1 & fsacc_hi=1 { fsacc_u = f- ((FUn2 f* FUn0) f- fsn1_low_l); }
+:FMADD FUn2, FUn0, fsn1_low_u, fsacc_u is op8=0xfb; fp6=0x20 & fsacc_u; FUn2 & FUn0; fsn1_low_u & fsn1_hi=1 & fsn2_hi=1 & fsn3_hi=1 & fsacc_hi=1 { fsacc_u = (FUn2 f* FUn0) f+ fsn1_low_u; }
+:FMSUB FUn2, FUn0, fsn1_low_u, fsacc_u is op8=0xfb; fp6=0x21 & fsacc_u; FUn2 & FUn0; fsn1_low_u & fsn1_hi=1 & fsn2_hi=1 & fsn3_hi=1 & fsacc_hi=1 { fsacc_u = (FUn2 f* FUn0) f- fsn1_low_u; }
+:FNMADD FUn2, FUn0, fsn1_low_u, fsacc_u is op8=0xfb; fp6=0x24 & fsacc_u; FUn2 & FUn0; fsn1_low_u & fsn1_hi=1 & fsn2_hi=1 & fsn3_hi=1 & fsacc_hi=1 { fsacc_u = f- ((FUn2 f* FUn0) f+ fsn1_low_u); }
+:FNMSUB FUn2, FUn0, fsn1_low_u, fsacc_u is op8=0xfb; fp6=0x25 & fsacc_u; FUn2 & FUn0; fsn1_low_u & fsn1_hi=1 & fsn2_hi=1 & fsn3_hi=1 & fsacc_hi=1 { fsacc_u = f- ((FUn2 f* FUn0) f- fsn1_low_u); }
+
+# Remaining FMOV matrix: stores, register transfers, indexed addressing,
+# all displacement widths, double precision, and FPCR transfers.
+:FMOV FLn2, (Rm0) is op8=0xf9; fp6=0x0c & fsm1_hi=0 & fsm0_hi=0; FLn2 & Rm0 { *:4 Rm0 = FLn2; }
+:FMOV FLn2, (Rm0+) is op8=0xf9; fp6=0x0c & fsm1_hi=0 & fsm0_hi=1; FLn2 & Rm0 { *:4 Rm0 = FLn2; Rm0=Rm0+4; }
+:FMOV FLn2, ("SP") is op8=0xf9; fp6=0x0d & fsm1_hi=0 & fsm0_hi=0; FLn2 & op4l=0 { *:4 SP = FLn2; }
+:FMOV FLn2, Rm0 is op8=0xf9; fp6=0x0d & fsm1_hi=0 & fsm0_hi=1; FLn2 & Rm0 { Rm0 = FLn2; }
+:FMOV FLn2, FLn0 is op8=0xf9; fp6=0x10 & fsm1_hi=0 & fsm0_hi=0; FLn2 & FLn0 { FLn0 = FLn2; }
+:FMOV FLn2, FUn0 is op8=0xf9; fp6=0x10 & fsm1_hi=0 & fsm0_hi=1; FLn2 & FUn0 { FUn0 = FLn2; }
+:FMOV FUn2, (Rm0) is op8=0xf9; fp6=0x0c & fsm1_hi=1 & fsm0_hi=0; FUn2 & Rm0 { *:4 Rm0 = FUn2; }
+:FMOV FUn2, (Rm0+) is op8=0xf9; fp6=0x0c & fsm1_hi=1 & fsm0_hi=1; FUn2 & Rm0 { *:4 Rm0 = FUn2; Rm0=Rm0+4; }
+:FMOV FUn2, ("SP") is op8=0xf9; fp6=0x0d & fsm1_hi=1 & fsm0_hi=0; FUn2 & op4l=0 { *:4 SP = FUn2; }
+:FMOV FUn2, Rm0 is op8=0xf9; fp6=0x0d & fsm1_hi=1 & fsm0_hi=1; FUn2 & Rm0 { Rm0 = FUn2; }
+:FMOV FUn2, FLn0 is op8=0xf9; fp6=0x10 & fsm1_hi=1 & fsm0_hi=0; FUn2 & FLn0 { FLn0 = FUn2; }
+:FMOV FUn2, FUn0 is op8=0xf9; fp6=0x10 & fsm1_hi=1 & fsm0_hi=1; FUn2 & FUn0 { FUn0 = FUn2; }
+:FMOV (fpd_rhigh), fd_low0_l is op8=0xf9; fp7=0x50 & fsm0_hi=0; fpd_rhigh & fd_low0_l { fd_low0_l = *:8 fpd_rhigh; }
+:FMOV (fpd_rhigh+), fd_low0_l is op8=0xf9; fp7=0x51 & fsm0_hi=0; fpd_rhigh & fd_low0_l { fd_low0_l = *:8 fpd_rhigh; fpd_rhigh=fpd_rhigh+8; }
+:FMOV ("SP"), fd_low0_l is op8=0xf9; fp7=0x52 & fsm0_hi=0; fd_high_zero=0 & fd_low0_l { fd_low0_l = *:8 SP; }
+:FMOV fd_low2_l, (fpd_rlow) is op8=0xf9; fp6=0x2c & fsm1_hi=0 & fsm0_hi=0; fd_low2_l & fpd_rlow { *:8 fpd_rlow = fd_low2_l; }
+:FMOV fd_low2_l, (fpd_rlow+) is op8=0xf9; fp6=0x2c & fsm1_hi=0 & fsm0_hi=1; fd_low2_l & fpd_rlow { *:8 fpd_rlow = fd_low2_l; fpd_rlow=fpd_rlow+8; }
+:FMOV fd_low2_l, ("SP") is op8=0xf9; fp6=0x2d & fsm1_hi=0 & fsm0_hi=0; fd_low2_l & fd_zero=0 { *:8 SP = fd_low2_l; }
+:FMOV fd_low2_l, fd_low0_l is op8=0xf9; fp6=0x30 & fsm1_hi=0 & fsm0_hi=0; fd_low2_l & fd_low0_l { fd_low0_l = fd_low2_l; }
+:FMOV fd_low2_l, fd_low0_u is op8=0xf9; fp6=0x30 & fsm1_hi=0 & fsm0_hi=1; fd_low2_l & fd_low0_u { fd_low0_u = fd_low2_l; }
+:FMOV (fpd_rhigh), fd_low0_u is op8=0xf9; fp7=0x50 & fsm0_hi=1; fpd_rhigh & fd_low0_u { fd_low0_u = *:8 fpd_rhigh; }
+:FMOV (fpd_rhigh+), fd_low0_u is op8=0xf9; fp7=0x51 & fsm0_hi=1; fpd_rhigh & fd_low0_u { fd_low0_u = *:8 fpd_rhigh; fpd_rhigh=fpd_rhigh+8; }
+:FMOV ("SP"), fd_low0_u is op8=0xf9; fp7=0x52 & fsm0_hi=1; fd_high_zero=0 & fd_low0_u { fd_low0_u = *:8 SP; }
+:FMOV fd_low2_u, (fpd_rlow) is op8=0xf9; fp6=0x2c & fsm1_hi=1 & fsm0_hi=0; fd_low2_u & fpd_rlow { *:8 fpd_rlow = fd_low2_u; }
+:FMOV fd_low2_u, (fpd_rlow+) is op8=0xf9; fp6=0x2c & fsm1_hi=1 & fsm0_hi=1; fd_low2_u & fpd_rlow { *:8 fpd_rlow = fd_low2_u; fpd_rlow=fpd_rlow+8; }
+:FMOV fd_low2_u, ("SP") is op8=0xf9; fp6=0x2d & fsm1_hi=1 & fsm0_hi=0; fd_low2_u & fd_zero=0 { *:8 SP = fd_low2_u; }
+:FMOV fd_low2_u, fd_low0_l is op8=0xf9; fp6=0x30 & fsm1_hi=1 & fsm0_hi=0; fd_low2_u & fd_low0_l { fd_low0_l = fd_low2_u; }
+:FMOV fd_low2_u, fd_low0_u is op8=0xf9; fp6=0x30 & fsm1_hi=1 & fsm0_hi=1; fd_low2_u & fd_low0_u { fd_low0_u = fd_low2_u; }
+:FMOV Rm2, "fpcr" is op8=0xf9; op8=0xb5; Rm2 & op4l=0 { fpcr=Rm2; }
+:FMOV "fpcr", Rm0 is op8=0xf9; op8=0xb7; op4=0 & Rm0 { Rm0=fpcr; }
+:FMOV IMM32, "fpcr" is op8=0xfd; op8=0xb5; IMM32 { fpcr=IMM32; }
+:FMOV (Rm2, Rn0), fsn1_low_l is op8=0xfb; op8=0x27; Rm2 & Rn0; fsn1_low_l & fsn1_hi=0 & fsn2_hi=0 & fsn3_hi=0 & fsacc_hi=0 { local a:4=Rm2+Rn0; fsn1_low_l=*:4 a; }
+:FMOV fsn1_low_l, (Rm2, Rn0) is op8=0xfb; op8=0x37; Rm2 & Rn0; fsn1_low_l & fsn1_hi=0 & fsn2_hi=0 & fsn3_hi=0 & fsacc_hi=0 { local a:4=Rm2+Rn0; *:4 a=fsn1_low_l; }
+:FMOV (Rm2, Rn0), fd_tail_l is op8=0xfb; op8=0x47; Rm2 & Rn0; fd_tail_l & fsn1_hi=0 & fsn2_hi=0 & fsn3_hi=0 & fsacc_hi=0 { local a:4=Rm2+Rn0; fd_tail_l=*:8 a; }
+:FMOV fd_tail_l, (Rm2, Rn0) is op8=0xfb; op8=0x57; Rm2 & Rn0; fd_tail_l & fsn1_hi=0 & fsn2_hi=0 & fsn3_hi=0 & fsacc_hi=0 { local a:4=Rm2+Rn0; *:8 a=fd_tail_l; }
+:FMOV (Rm2, Rn0), fsn1_low_u is op8=0xfb; op8=0x27; Rm2 & Rn0; fsn1_low_u & fsn1_hi=1 & fsn2_hi=0 & fsn3_hi=0 & fsacc_hi=0 { local a:4=Rm2+Rn0; fsn1_low_u=*:4 a; }
+:FMOV fsn1_low_u, (Rm2, Rn0) is op8=0xfb; op8=0x37; Rm2 & Rn0; fsn1_low_u & fsn1_hi=1 & fsn2_hi=0 & fsn3_hi=0 & fsacc_hi=0 { local a:4=Rm2+Rn0; *:4 a=fsn1_low_u; }
+:FMOV (Rm2, Rn0), fd_tail_u is op8=0xfb; op8=0x47; Rm2 & Rn0; fd_tail_u & fsn1_hi=1 & fsn2_hi=0 & fsn3_hi=0 & fsacc_hi=0 { local a:4=Rm2+Rn0; fd_tail_u=*:8 a; }
+:FMOV fd_tail_u, (Rm2, Rn0) is op8=0xfb; op8=0x57; Rm2 & Rn0; fd_tail_u & fsn1_hi=1 & fsn2_hi=0 & fsn3_hi=0 & fsacc_hi=0 { local a:4=Rm2+Rn0; *:8 a=fd_tail_u; }
+:FMOV (D8, Rm2), FLn0 is op8=0xfb; fp7=0x10 & fsm0_hi=0; Rm2 & FLn0; D8 { local a:4=Rm2+sext(D8); FLn0=*:4 a; }
+:FMOV (Rm2+, D8), FLn0 is op8=0xfb; fp7=0x11 & fsm0_hi=0; Rm2 & FLn0; D8 { FLn0=*:4 Rm2; Rm2=Rm2+sext(D8); }
+:FMOV FLn2, (D8, Rm0) is op8=0xfb; fp6=0x0c & fsm1_hi=0 & fsm0_hi=0; FLn2 & Rm0; D8 { local a:4=Rm0+sext(D8); *:4 a=FLn2; }
+:FMOV FLn2, (Rm0+, D8) is op8=0xfb; fp6=0x0c & fsm1_hi=0 & fsm0_hi=1; FLn2 & Rm0; D8 { *:4 Rm0=FLn2; Rm0=Rm0+sext(D8); }
+:FMOV FLn2, (D8, "SP") is op8=0xfb; fp6=0x0d & fsm1_hi=0 & fsm0_hi=0; FLn2 & op4l=0; D8 { local a:4=SP+zext(D8); *:4 a=FLn2; }
+:FMOV (D8, fpd_rhigh), fd_low0_l is op8=0xfb; fp7=0x50 & fsm0_hi=0; fpd_rhigh & fd_low0_l; D8 { local a:4=fpd_rhigh+sext(D8); fd_low0_l=*:8 a; }
+:FMOV (fpd_rhigh+, D8), fd_low0_l is op8=0xfb; fp7=0x51 & fsm0_hi=0; fpd_rhigh & fd_low0_l; D8 { fd_low0_l=*:8 fpd_rhigh; fpd_rhigh=fpd_rhigh+sext(D8); }
+:FMOV (D8, "SP"), fd_low0_l is op8=0xfb; fp7=0x52 & fsm0_hi=0; fd_high_zero=0 & fd_low0_l; D8 { local a:4=SP+zext(D8); fd_low0_l=*:8 a; }
+:FMOV fd_low2_l, (D8, fpd_rlow) is op8=0xfb; fp6=0x2c & fsm1_hi=0 & fsm0_hi=0; fd_low2_l & fpd_rlow; D8 { local a:4=fpd_rlow+sext(D8); *:8 a=fd_low2_l; }
+:FMOV fd_low2_l, (fpd_rlow+, D8) is op8=0xfb; fp6=0x2c & fsm1_hi=0 & fsm0_hi=1; fd_low2_l & fpd_rlow; D8 { *:8 fpd_rlow=fd_low2_l; fpd_rlow=fpd_rlow+sext(D8); }
+:FMOV fd_low2_l, (D8, "SP") is op8=0xfb; fp6=0x2d & fsm1_hi=0 & fsm0_hi=0; fd_low2_l & fd_zero=0; D8 { local a:4=SP+zext(D8); *:8 a=fd_low2_l; }
+:FMOV (D8, Rm2), FUn0 is op8=0xfb; fp7=0x10 & fsm0_hi=1; Rm2 & FUn0; D8 { local a:4=Rm2+sext(D8); FUn0=*:4 a; }
+:FMOV (Rm2+, D8), FUn0 is op8=0xfb; fp7=0x11 & fsm0_hi=1; Rm2 & FUn0; D8 { FUn0=*:4 Rm2; Rm2=Rm2+sext(D8); }
+:FMOV FUn2, (D8, Rm0) is op8=0xfb; fp6=0x0c & fsm1_hi=1 & fsm0_hi=0; FUn2 & Rm0; D8 { local a:4=Rm0+sext(D8); *:4 a=FUn2; }
+:FMOV FUn2, (Rm0+, D8) is op8=0xfb; fp6=0x0c & fsm1_hi=1 & fsm0_hi=1; FUn2 & Rm0; D8 { *:4 Rm0=FUn2; Rm0=Rm0+sext(D8); }
+:FMOV (D8, fpd_rhigh), fd_low0_u is op8=0xfb; fp7=0x50 & fsm0_hi=1; fpd_rhigh & fd_low0_u; D8 { local a:4=fpd_rhigh+sext(D8); fd_low0_u=*:8 a; }
+:FMOV (fpd_rhigh+, D8), fd_low0_u is op8=0xfb; fp7=0x51 & fsm0_hi=1; fpd_rhigh & fd_low0_u; D8 { fd_low0_u=*:8 fpd_rhigh; fpd_rhigh=fpd_rhigh+sext(D8); }
+:FMOV (D8, "SP"), fd_low0_u is op8=0xfb; fp7=0x52 & fsm0_hi=1; fd_high_zero=0 & fd_low0_u; D8 { local a:4=SP+zext(D8); fd_low0_u=*:8 a; }
+:FMOV fd_low2_u, (D8, fpd_rlow) is op8=0xfb; fp6=0x2c & fsm1_hi=1 & fsm0_hi=0; fd_low2_u & fpd_rlow; D8 { local a:4=fpd_rlow+sext(D8); *:8 a=fd_low2_u; }
+:FMOV fd_low2_u, (fpd_rlow+, D8) is op8=0xfb; fp6=0x2c & fsm1_hi=1 & fsm0_hi=1; fd_low2_u & fpd_rlow; D8 { *:8 fpd_rlow=fd_low2_u; fpd_rlow=fpd_rlow+sext(D8); }
+:FMOV fd_low2_u, (D8, "SP") is op8=0xfb; fp6=0x2d & fsm1_hi=1 & fsm0_hi=0; fd_low2_u & fd_zero=0; D8 { local a:4=SP+zext(D8); *:8 a=fd_low2_u; }
+:FMOV (D24, Rm2), FLn0 is op8=0xfd; fp7=0x10 & fsm0_hi=0; Rm2 & FLn0; D24 { local a:4=Rm2+sext(D24); FLn0=*:4 a; }
+:FMOV (Rm2+, D24), FLn0 is op8=0xfd; fp7=0x11 & fsm0_hi=0; Rm2 & FLn0; D24 { FLn0=*:4 Rm2; Rm2=Rm2+sext(D24); }
+:FMOV (D24, "SP"), FLn0 is op8=0xfd; fp7=0x12 & fsm0_hi=0; op4=0 & FLn0; D24 { local a:4=SP+zext(D24); FLn0=*:4 a; }
+:FMOV FLn2, (D24, Rm0) is op8=0xfd; fp6=0x0c & fsm1_hi=0 & fsm0_hi=0; FLn2 & Rm0; D24 { local a:4=Rm0+sext(D24); *:4 a=FLn2; }
+:FMOV FLn2, (Rm0+, D24) is op8=0xfd; fp6=0x0c & fsm1_hi=0 & fsm0_hi=1; FLn2 & Rm0; D24 { *:4 Rm0=FLn2; Rm0=Rm0+sext(D24); }
+:FMOV FLn2, (D24, "SP") is op8=0xfd; fp6=0x0d & fsm1_hi=0 & fsm0_hi=0; FLn2 & op4l=0; D24 { local a:4=SP+zext(D24); *:4 a=FLn2; }
+:FMOV (D24, fpd_rhigh), fd_low0_l is op8=0xfd; fp7=0x50 & fsm0_hi=0; fpd_rhigh & fd_low0_l; D24 { local a:4=fpd_rhigh+sext(D24); fd_low0_l=*:8 a; }
+:FMOV (fpd_rhigh+, D24), fd_low0_l is op8=0xfd; fp7=0x51 & fsm0_hi=0; fpd_rhigh & fd_low0_l; D24 { fd_low0_l=*:8 fpd_rhigh; fpd_rhigh=fpd_rhigh+sext(D24); }
+:FMOV (D24, "SP"), fd_low0_l is op8=0xfd; fp7=0x52 & fsm0_hi=0; fd_high_zero=0 & fd_low0_l; D24 { local a:4=SP+zext(D24); fd_low0_l=*:8 a; }
+:FMOV fd_low2_l, (D24, fpd_rlow) is op8=0xfd; fp6=0x2c & fsm1_hi=0 & fsm0_hi=0; fd_low2_l & fpd_rlow; D24 { local a:4=fpd_rlow+sext(D24); *:8 a=fd_low2_l; }
+:FMOV fd_low2_l, (fpd_rlow+, D24) is op8=0xfd; fp6=0x2c & fsm1_hi=0 & fsm0_hi=1; fd_low2_l & fpd_rlow; D24 { *:8 fpd_rlow=fd_low2_l; fpd_rlow=fpd_rlow+sext(D24); }
+:FMOV fd_low2_l, (D24, "SP") is op8=0xfd; fp6=0x2d & fsm1_hi=0 & fsm0_hi=0; fd_low2_l & fd_zero=0; D24 { local a:4=SP+zext(D24); *:8 a=fd_low2_l; }
+:FMOV (D24, Rm2), FUn0 is op8=0xfd; fp7=0x10 & fsm0_hi=1; Rm2 & FUn0; D24 { local a:4=Rm2+sext(D24); FUn0=*:4 a; }
+:FMOV (Rm2+, D24), FUn0 is op8=0xfd; fp7=0x11 & fsm0_hi=1; Rm2 & FUn0; D24 { FUn0=*:4 Rm2; Rm2=Rm2+sext(D24); }
+:FMOV (D24, "SP"), FUn0 is op8=0xfd; fp7=0x12 & fsm0_hi=1; op4=0 & FUn0; D24 { local a:4=SP+zext(D24); FUn0=*:4 a; }
+:FMOV FUn2, (D24, Rm0) is op8=0xfd; fp6=0x0c & fsm1_hi=1 & fsm0_hi=0; FUn2 & Rm0; D24 { local a:4=Rm0+sext(D24); *:4 a=FUn2; }
+:FMOV FUn2, (Rm0+, D24) is op8=0xfd; fp6=0x0c & fsm1_hi=1 & fsm0_hi=1; FUn2 & Rm0; D24 { *:4 Rm0=FUn2; Rm0=Rm0+sext(D24); }
+:FMOV FUn2, (D24, "SP") is op8=0xfd; fp6=0x0d & fsm1_hi=1 & fsm0_hi=0; FUn2 & op4l=0; D24 { local a:4=SP+zext(D24); *:4 a=FUn2; }
+:FMOV (D24, fpd_rhigh), fd_low0_u is op8=0xfd; fp7=0x50 & fsm0_hi=1; fpd_rhigh & fd_low0_u; D24 { local a:4=fpd_rhigh+sext(D24); fd_low0_u=*:8 a; }
+:FMOV (fpd_rhigh+, D24), fd_low0_u is op8=0xfd; fp7=0x51 & fsm0_hi=1; fpd_rhigh & fd_low0_u; D24 { fd_low0_u=*:8 fpd_rhigh; fpd_rhigh=fpd_rhigh+sext(D24); }
+:FMOV (D24, "SP"), fd_low0_u is op8=0xfd; fp7=0x52 & fsm0_hi=1; fd_high_zero=0 & fd_low0_u; D24 { local a:4=SP+zext(D24); fd_low0_u=*:8 a; }
+:FMOV fd_low2_u, (D24, fpd_rlow) is op8=0xfd; fp6=0x2c & fsm1_hi=1 & fsm0_hi=0; fd_low2_u & fpd_rlow; D24 { local a:4=fpd_rlow+sext(D24); *:8 a=fd_low2_u; }
+:FMOV fd_low2_u, (fpd_rlow+, D24) is op8=0xfd; fp6=0x2c & fsm1_hi=1 & fsm0_hi=1; fd_low2_u & fpd_rlow; D24 { *:8 fpd_rlow=fd_low2_u; fpd_rlow=fpd_rlow+sext(D24); }
+:FMOV fd_low2_u, (D24, "SP") is op8=0xfd; fp6=0x2d & fsm1_hi=1 & fsm0_hi=0; fd_low2_u & fd_zero=0; D24 { local a:4=SP+zext(D24); *:8 a=fd_low2_u; }
+:FMOV (IMM32, Rm2), FLn0 is op8=0xfe; fp7=0x10 & fsm0_hi=0; Rm2 & FLn0; IMM32 { local a:4=Rm2+IMM32; FLn0=*:4 a; }
+:FMOV (Rm2+, IMM32), FLn0 is op8=0xfe; fp7=0x11 & fsm0_hi=0; Rm2 & FLn0; IMM32 { FLn0=*:4 Rm2; Rm2=Rm2+IMM32; }
+:FMOV (IMM32, "SP"), FLn0 is op8=0xfe; fp7=0x12 & fsm0_hi=0; op4=0 & FLn0; IMM32 { local a:4=SP+IMM32; FLn0=*:4 a; }
+:FMOV FLn2, (IMM32, Rm0) is op8=0xfe; fp6=0x0c & fsm1_hi=0 & fsm0_hi=0; FLn2 & Rm0; IMM32 { local a:4=Rm0+IMM32; *:4 a=FLn2; }
+:FMOV FLn2, (Rm0+, IMM32) is op8=0xfe; fp6=0x0c & fsm1_hi=0 & fsm0_hi=1; FLn2 & Rm0; IMM32 { *:4 Rm0=FLn2; Rm0=Rm0+IMM32; }
+:FMOV FLn2, (IMM32, "SP") is op8=0xfe; fp6=0x0d & fsm1_hi=0 & fsm0_hi=0; FLn2 & op4l=0; IMM32 { local a:4=SP+IMM32; *:4 a=FLn2; }
+:FMOV (IMM32, fpd_rhigh), fd_low0_l is op8=0xfe; fp7=0x20 & fsm0_hi=0; fpd_rhigh & fd_low0_l; IMM32 { local a:4=fpd_rhigh+IMM32; fd_low0_l=*:8 a; }
+:FMOV (fpd_rhigh+, IMM32), fd_low0_l is op8=0xfe; fp7=0x21 & fsm0_hi=0; fpd_rhigh & fd_low0_l; IMM32 { fd_low0_l=*:8 fpd_rhigh; fpd_rhigh=fpd_rhigh+IMM32; }
+:FMOV (IMM32, "SP"), fd_low0_l is op8=0xfe; fp7=0x22 & fsm0_hi=0; fd_high_zero=0 & fd_low0_l; IMM32 { local a:4=SP+IMM32; fd_low0_l=*:8 a; }
+:FMOV fd_low2_l, (IMM32, fpd_rlow) is op8=0xfe; fp6=0x14 & fsm1_hi=0 & fsm0_hi=0; fd_low2_l & fpd_rlow; IMM32 { local a:4=fpd_rlow+IMM32; *:8 a=fd_low2_l; }
+:FMOV fd_low2_l, (fpd_rlow+, IMM32) is op8=0xfe; fp6=0x14 & fsm1_hi=0 & fsm0_hi=1; fd_low2_l & fpd_rlow; IMM32 { *:8 fpd_rlow=fd_low2_l; fpd_rlow=fpd_rlow+IMM32; }
+:FMOV fd_low2_l, (IMM32, "SP") is op8=0xfe; fp6=0x15 & fsm1_hi=0 & fsm0_hi=0; fd_low2_l & fd_zero=0; IMM32 { local a:4=SP+IMM32; *:8 a=fd_low2_l; }
+:FMOV (IMM32, Rm2), FUn0 is op8=0xfe; fp7=0x10 & fsm0_hi=1; Rm2 & FUn0; IMM32 { local a:4=Rm2+IMM32; FUn0=*:4 a; }
+:FMOV (Rm2+, IMM32), FUn0 is op8=0xfe; fp7=0x11 & fsm0_hi=1; Rm2 & FUn0; IMM32 { FUn0=*:4 Rm2; Rm2=Rm2+IMM32; }
+:FMOV (IMM32, "SP"), FUn0 is op8=0xfe; fp7=0x12 & fsm0_hi=1; op4=0 & FUn0; IMM32 { local a:4=SP+IMM32; FUn0=*:4 a; }
+:FMOV FUn2, (IMM32, Rm0) is op8=0xfe; fp6=0x0c & fsm1_hi=1 & fsm0_hi=0; FUn2 & Rm0; IMM32 { local a:4=Rm0+IMM32; *:4 a=FUn2; }
+:FMOV FUn2, (Rm0+, IMM32) is op8=0xfe; fp6=0x0c & fsm1_hi=1 & fsm0_hi=1; FUn2 & Rm0; IMM32 { *:4 Rm0=FUn2; Rm0=Rm0+IMM32; }
+:FMOV FUn2, (IMM32, "SP") is op8=0xfe; fp6=0x0d & fsm1_hi=1 & fsm0_hi=0; FUn2 & op4l=0; IMM32 { local a:4=SP+IMM32; *:4 a=FUn2; }
+:FMOV (IMM32, fpd_rhigh), fd_low0_u is op8=0xfe; fp7=0x20 & fsm0_hi=1; fpd_rhigh & fd_low0_u; IMM32 { local a:4=fpd_rhigh+IMM32; fd_low0_u=*:8 a; }
+:FMOV (fpd_rhigh+, IMM32), fd_low0_u is op8=0xfe; fp7=0x21 & fsm0_hi=1; fpd_rhigh & fd_low0_u; IMM32 { fd_low0_u=*:8 fpd_rhigh; fpd_rhigh=fpd_rhigh+IMM32; }
+:FMOV (IMM32, "SP"), fd_low0_u is op8=0xfe; fp7=0x22 & fsm0_hi=1; fd_high_zero=0 & fd_low0_u; IMM32 { local a:4=SP+IMM32; fd_low0_u=*:8 a; }
+:FMOV fd_low2_u, (IMM32, fpd_rlow) is op8=0xfe; fp6=0x14 & fsm1_hi=1 & fsm0_hi=0; fd_low2_u & fpd_rlow; IMM32 { local a:4=fpd_rlow+IMM32; *:8 a=fd_low2_u; }
+:FMOV fd_low2_u, (fpd_rlow+, IMM32) is op8=0xfe; fp6=0x14 & fsm1_hi=1 & fsm0_hi=1; fd_low2_u & fpd_rlow; IMM32 { *:8 fpd_rlow=fd_low2_u; fpd_rlow=fpd_rlow+IMM32; }
+:FMOV fd_low2_u, (IMM32, "SP") is op8=0xfe; fp6=0x15 & fsm1_hi=1 & fsm0_hi=0; fd_low2_u & fd_zero=0; IMM32 { local a:4=SP+IMM32; *:8 a=fd_low2_u; }
+:FMOV (Rm2), FLn0        is op8=0xf9; op8=0x20; Rm2 & FLn0 { FLn0 = *:4 Rm2; }
+:FMOV (Rm2), FUn0        is op8=0xf9; op8=0x21; Rm2 & FUn0 { FUn0 = *:4 Rm2; }
+:FMOV (Rm2+), FLn0       is op8=0xf9; op8=0x22; Rm2 & FLn0 { FLn0 = *:4 Rm2; Rm2 = Rm2 + 4; }
+:FMOV (Rm2+), FUn0       is op8=0xf9; op8=0x23; Rm2 & FUn0 { FUn0 = *:4 Rm2; Rm2 = Rm2 + 4; }
+:FMOV ("SP"), FLn0       is op8=0xf9; op8=0x24; FLn0 { FLn0 = *:4 SP; }
+:FMOV ("SP"), FUn0       is op8=0xf9; op8=0x25; FUn0 { FUn0 = *:4 SP; }
+:FMOV Rm2, FLn0          is op8=0xf9; op8=0x26; Rm2 & FLn0 { FLn0 = Rm2; }
+:FMOV Rm2, FUn0          is op8=0xf9; op8=0x27; Rm2 & FUn0 { FUn0 = Rm2; }
+:FMOV (D8, "SP"), FLn0   is op8=0xfb; op8=0x24; FLn0; D8 { local a:4 = SP + sext(D8); FLn0 = *:4 a; }
+:FMOV (D8, "SP"), FUn0   is op8=0xfb; op8=0x25; FUn0; D8 { local a:4 = SP + sext(D8); FUn0 = *:4 a; }
+:FMOV FUm2, (IMM8, "SP") is op8=0xfb; op8=0x36; FUm2 & op4l=0; IMM8 { local a:4 = SP + zext(IMM8); *:4 a = FUm2; }
+:FMOV IMM32, FLn0        is op8=0xfe; op8=0x26; op4=0 & FLn0; IMM32 { FLn0 = IMM32; }
+:FMOV IMM32, FUn0        is op8=0xfe; op8=0x27; op4=0 & FUn0; IMM32 { FUn0 = IMM32; }

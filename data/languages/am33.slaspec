@@ -1,0 +1,2 @@
+@define MN103_AM33 ""
+@include "am33.sinc"
